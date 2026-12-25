@@ -1,10 +1,11 @@
 # Blizi — Handoff after Phase 2 (2026-12-25)
 
 User-facing state: **Phase 2 (photo-orb interface + six animated preview states) is implemented, host-tested and
-committed as version 0.2.0, but it has NOT been installed or seen on the phone yet.** `adb devices -l` was empty for
-the whole Phase 2 session and there is no emulator/AVD on this PC. Per the standing rules, Phase 3 must not start
-until the phone is connected, a **phone screenshot of the Phase 2 interface is captured and shown to the user**, and
-the user gives an explicit OK.
+committed as version 0.2.0. The 0.2.0 APK has since been installed on the phone (`adb install -r` reported
+"Success"; versionCode 2 / versionName 0.2.0), but the agent has NOT launched it, seen it on screen or run any
+on-device checks — the user is testing the interface themselves.** Per the standing rules, Phase 3 must not start
+until a **phone screenshot of the Phase 2 interface is captured and shown to the user** and the user gives an
+explicit OK.
 
 ## What Blizi is
 
@@ -163,15 +164,20 @@ User's only interface photo: `interface/reference-idle.jpeg` (738x1599, tracked 
 - Host layer composites reviewed: `artifacts/phase2/preview/*.png` show the rings rotating with no stray source
   text and no visible seam at the layer fades.
 
-## NOT yet verified — blocked because the phone was not attached for all of Phase 2
+## NOT yet verified - on-device checks have not been run
 
-At every check `adb devices -l` listed no devices, `adb mdns services` found nothing, and no emulator/AVD/system
-image is installed on this PC, so there are **no phone screenshots and no on-device test results for Phase 2 yet.**
+During Phase 2 development `adb devices -l` was empty and there is no emulator/AVD/system image on this PC, so all
+work was host-only. Later the phone came online (serial `13016374BW000173`, `device`; an earlier attempt was
+`offline` until the phone was unlocked/accepted debugging) and the agent installed the 0.2.0 APK only, as the user
+requested ("install only I will test myself"). The agent did not launch the app, tap anything, capture screenshots
+or inspect logs/DB. The user is testing the build on the phone; **there is no phone screenshot in `artifacts/phase2/`
+yet.** Remaining checks:
 
-1. **Install & upgrade**: `adb install -r app\build\outputs\apk\debug\app-debug.apk` over the installed 0.1.0 debug
-   build and launch (`am start`/monkey); app must not crash on Home. Do **not** clear app data (keeps the user's
-   saved encrypted keys). Use the focus-guarded helper (`artifacts/phase1/ui.ps1`, refuses to tap unless
-   `mCurrentFocus` contains `ai.blizi.app`; the user uses the phone concurrently).
+1. **Launch & Home render** (install done): `adb install -r app\build\outputs\apk\debug\app-debug.apk` reported
+   `Success` at 2026-12-25 01:55:10 local time over the 0.1.0 build (`firstInstallTime` stayed 00:41:26, so app data
+   and saved keys were preserved). Still to verify: launch the app and confirm Home does not crash. Do **not** clear
+   app data (keeps the user's saved encrypted keys). Use the focus-guarded helper (`artifacts/phase1/ui.ps1`,
+   refuses to tap unless `mCurrentFocus` contains `ai.blizi.app`; the user uses the phone concurrently).
 2. **Home screenshot**: capture `artifacts/phase2/01_home_idle.png` (1080×2436) and inspect: orb layers aligned,
    no baked source labels, halo blends into page gradient, SETUP · READY (keys are saved), header icons, bubble
    greeting, preview panel, disabled composer + footer all on screen without clipping, status/nav insets respected.
@@ -212,12 +218,14 @@ looks calm rather than jittery.
 
 ## Device / repo state at hand-off
 
-- **Phone**: last seen in Phase 1 — TECNO KL7, Android 14 (SDK 34), serial `13016374BW000173`, debug build `ai.blizi.app`
-  0.1.0 installed with the user's NVIDIA key, Fish Audio key and voice model ID saved (Keystore-encrypted,
-  `shared_prefs/blizi_secrets.xml` holds ciphertext only). **Not attached at the end of Phase 2**; the phone still
-  runs the Phase 1 build until the Phase 2 APK is installed. Reconnect + unlock + accept USB debugging; `adb devices -l`
-  must show `13016374BW000173 device`.
-- **Git**: `main` has Phase 1 at `d6355fe`; Phase 2 is the next commit (this file included). `artifacts/`
+- **Phone**: TECNO KL7, Android 14 (SDK 34), serial `13016374BW000173`, `adb devices -l` shows `device` when
+  unlocked/USB debugging accepted. Debug build `ai.blizi.app` **0.2.0 (versionCode 2)** was installed on
+  2026-12-25 01:55:10 local time with `adb install -r` (Success; `firstInstallTime` 00:41:26 unchanged, so the
+  user's NVIDIA key, Fish Audio key and voice model ID saved in Keystore-encrypted prefs are preserved). The agent
+  has not launched 0.2.0; the user is testing it. If adb shows `offline`, unlock the phone and accept the USB
+  debugging prompt. `adb devices -l` must show `13016374BW000173 device` before any device work.
+- **Git**: `main` has Phase 1 at `d6355fe`, Phase 2 code at `6cb38af`, plus a small HANDOFF-only commit recording
+  the install. `artifacts/`
   (screenshots, layer previews, tools, `ui.ps1`) and `local.properties` are git-ignored and NOT committed.
   Tracked Phase 2 additions: `feature/interface/**` (5 Kotlin files, `build.gradle.kts`, 3 PNG layers),
   `core/common/.../BliziMode.kt`, `OrbDynamics.kt`, `OrbDynamicsTest.kt`, plus edits to app/common/settings/gradle files.
@@ -229,10 +237,11 @@ looks calm rather than jittery.
 
 ## Suggested next session (in order)
 
-1. Plug the phone in / unlock / accept the debugging prompt; confirm `adb devices -l` shows `13016374BW000173 device`.
-   Re-read this file. Do not clear app data.
-2. `.\gradlew.bat :app:assembleDebug`; `adb install -r app\build\outputs\apk\debug\app-debug.apk`; launch Blizi;
-   confirm focus with `adb shell dumpsys window | findstr mCurrentFocus` and use `artifacts/phase1/ui.ps1`.
+1. Confirm `adb devices -l` shows `13016374BW000173 device` (unlock the phone / accept the debugging prompt if it
+   says `offline`). Re-read this file. Do not clear app data. 0.2.0 is already installed (the user is testing it).
+2. Launch Blizi (or reinstall with `.\gradlew.bat :app:assembleDebug` + `adb install -r ...` if the build changed);
+   confirm focus with `adb shell dumpsys window | findstr mCurrentFocus` and use `artifacts/phase1/ui.ps1` only when
+   appropriate - the user may be using the phone themselves.
 3. Work through the Phase 2 device checks 1–8 above (screenshots, six states, gestures, navigation, lifecycle pause,
    DB logs, leak scan, cold start). Save screenshots in `artifacts/phase2/`.
 4. Fix anything the real screen reveals (visual tuning, gesture/scroll conflict, performance) and re-run
