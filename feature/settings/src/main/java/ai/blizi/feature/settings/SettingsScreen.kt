@@ -301,8 +301,8 @@ private fun AddressCard(
 private fun AboutCard() {
     SettingsCard(
         title = "${BliziInfo.NAME} ${BliziInfo.VERSION} · Phase ${BliziInfo.PHASE}",
-        subtitle = "Foundation: secure settings, encrypted keys and logs. " +
-            "The photo interface arrives in Phase 2.",
+        subtitle = "Photo-orb interface with six animated preview states. " +
+            "Text chat with the brain arrives in Phase 3, voice in Phase 4.",
     ) {}
 }
 

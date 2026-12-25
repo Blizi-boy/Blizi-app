@@ -1,0 +1,141 @@
+package ai.blizi.feature.orb
+
+import ai.blizi.core.common.BliziMode
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+
+/** Credential state the interface needs to know about, without touching the secrets themselves. */
+data class InterfaceSetup(
+    val hasNvidiaKey: Boolean = false,
+    val hasFishKey: Boolean = false,
+    val hasVoiceId: Boolean = false,
+) {
+    val isComplete: Boolean get() = hasNvidiaKey && hasFishKey && hasVoiceId
+
+    /** Human-readable names of anything still missing, in setup order. */
+    val missingLabels: List<String>
+        get() = buildList {
+            if (!hasNvidiaKey) add("NVIDIA key")
+            if (!hasFishKey) add("Fish Audio key")
+            if (!hasVoiceId) add("voice model ID")
+        }
+}
+
+/** Per-state visual identity. Colours only ever apply to overlays/accents; idle is the untouched photo. */
+@Immutable
+data class ModeVisuals(
+    val accent: Color,
+    val glow: Color,
+    val bubbleTag: String,
+    val previewSummary: String,
+    val previewFootnote: String,
+)
+
+private val IdleVisuals = ModeVisuals(
+    accent = Color(0xFF5FD8FF),
+    glow = Color(0xFF5FD8FF),
+    bubbleTag = "BLIZI",
+    previewSummary = "Preview idle · calm breathing, slow rings, soft glow.",
+    previewFootnote = "Preview only · no microphone, model or task is running.",
+)
+
+private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
+    BliziMode.IDLE to IdleVisuals,
+    BliziMode.LISTENING to ModeVisuals(
+        accent = Color(0xFF4DE8C8),
+        glow = Color(0xFF2FE3BE),
+        bubbleTag = "BLIZI · LISTENING PREVIEW",
+        previewSummary = "Preview listening · faster rings and expanding ripples.",
+        previewFootnote = "Preview only · the microphone is not recording yet.",
+    ),
+    BliziMode.THINKING to ModeVisuals(
+        accent = Color(0xFFFFC24D),
+        glow = Color(0xFFFFAE1F),
+        bubbleTag = "BLIZI · THINKING PREVIEW",
+        previewSummary = "Preview thinking · amber glow, fast rings, radar sweep.",
+        previewFootnote = "Preview only · no model call is being made.",
+    ),
+    BliziMode.SPEAKING to ModeVisuals(
+        accent = Color(0xFFA9F4FF),
+        glow = Color(0xFF63E2FF),
+        bubbleTag = "BLIZI · SPEAKING PREVIEW",
+        previewSummary = "Preview speaking · bars, glow and scale follow the audio level.",
+        previewFootnote = "Synthetic speech envelope · live TTS audio arrives in Phase 4.",
+    ),
+    BliziMode.EXECUTING to ModeVisuals(
+        accent = Color(0xFF8FA0FF),
+        glow = Color(0xFF6F86FF),
+        bubbleTag = "BLIZI · EXECUTING PREVIEW",
+        previewSummary = "Preview executing · stepped rings and a blue progress arc.",
+        previewFootnote = "Preview only · no task is being carried out.",
+    ),
+    BliziMode.ERROR to ModeVisuals(
+        accent = Color(0xFFFF6B6B),
+        glow = Color(0xFFFF4040),
+        bubbleTag = "BLIZI · ERROR PREVIEW",
+        previewSummary = "Preview error · stalled rings and a slow red pulse.",
+        previewFootnote = "Preview only · nothing has actually failed.",
+    ),
+)
+
+fun modeVisuals(mode: BliziMode): ModeVisuals = ModeVisualsMap.getValue(mode)
+
+/**
+ * Colour grading for the photo layers, applied as a graphics filter only (the PNG assets stay
+ * untouched). Idle returns null so the reference photo is shown exactly as supplied.
+ */
+fun orbColorFilter(mode: BliziMode): ColorFilter? = when (mode) {
+    BliziMode.IDLE -> null
+    BliziMode.LISTENING -> scaledColorFilter(0.94f, 1.05f, 1.02f)
+    BliziMode.THINKING -> scaledColorFilter(1.08f, 0.92f, 0.64f)
+    BliziMode.SPEAKING -> scaledColorFilter(1.10f, 1.10f, 1.10f)
+    BliziMode.EXECUTING -> scaledColorFilter(0.84f, 0.93f, 1.20f)
+    BliziMode.ERROR -> scaledColorFilter(1.04f, 0.55f, 0.56f)
+}
+
+private fun scaledColorFilter(red: Float, green: Float, blue: Float): ColorFilter =
+    ColorFilter.colorMatrix(
+        ColorMatrix().apply { setToScale(red, green, blue, 1f) },
+    )
+
+/** Time-of-day greeting used in the idle bubble. */
+fun greetingForHour(hourOfDay: Int): String = when (hourOfDay) {
+    in 5..11 -> "Good morning"
+    in 12..16 -> "Good afternoon"
+    else -> "Good evening"
+}
+
+/**
+ * Copy shown in the speech bubble. Idle is a real greeting based on saved setup; the other
+ * states describe the Phase 2 preview and never claim that a task or call is happening.
+ */
+fun bubbleCopy(mode: BliziMode, setup: InterfaceSetup, addressName: String, hourOfDay: Int): String {
+    val address = addressName.trim().ifEmpty { "Sir" }
+    val greeting = "${greetingForHour(hourOfDay)}, $address."
+    return when (mode) {
+        BliziMode.IDLE -> if (setup.isComplete) {
+            "$greeting The interface is ready. Conversation arrives with Phase 3."
+        } else {
+            "$greeting Setup still needs ${naturalList(setup.missingLabels)}. Open Settings when you are ready."
+        }
+        BliziMode.LISTENING ->
+            "Listening preview: the rings quicken and ripples spread the way they will when Blizi listens for your voice."
+        BliziMode.THINKING ->
+            "Thinking preview: amber light, faster rings and a sweep for the moment Blizi works through a plan."
+        BliziMode.SPEAKING ->
+            "Speaking preview: the glow, breathing and bars follow the audio level as Blizi will when it speaks."
+        BliziMode.EXECUTING ->
+            "Executing preview: the rings tick in measured steps as they will while a task is under way."
+        BliziMode.ERROR ->
+            "Error preview: the rings hold still and the red glow makes a problem plain."
+    }
+}
+
+private fun naturalList(items: List<String>): String = when (items.size) {
+    0 -> ""
+    1 -> items[0]
+    2 -> "${items[0]} and ${items[1]}"
+    else -> items.dropLast(1).joinToString(", ") + " and " + items.last()
+}

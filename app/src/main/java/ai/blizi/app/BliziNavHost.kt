@@ -21,6 +21,7 @@ fun BliziNavHost(container: AppContainer) {
         composable(Routes.HOME) {
             HomeRoute(
                 repository = container.settingsRepository,
+                log = container.log,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                 },

@@ -12,8 +12,8 @@ android {
         applicationId = "ai.blizi.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -54,6 +54,7 @@ dependencies {
     implementation(project(":feature:voice"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:logs"))
+    implementation(project(":feature:interface"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
