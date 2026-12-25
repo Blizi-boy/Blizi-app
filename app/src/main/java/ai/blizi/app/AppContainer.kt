@@ -1,6 +1,5 @@
 package ai.blizi.app
 
-import ai.blizi.core.common.BliziInfo
 import ai.blizi.feature.brain.NvidiaApi
 import ai.blizi.feature.voice.FishAudioApi
 import android.content.Context

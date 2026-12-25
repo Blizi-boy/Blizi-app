@@ -2,12 +2,21 @@ package ai.blizi.feature.brain
 
 import ai.blizi.core.common.log.ConnectionResult
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -18,19 +27,27 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 /**
- * Minimal client for NVIDIA's OpenAI-compatible NIM API (https://integrate.api.nvidia.com/v1).
+ * Client for NVIDIA's OpenAI-compatible NIM API (https://integrate.api.nvidia.com/v1).
  *
- * Phase 1 only needs a credential check. `GET /v1/models` is NOT used for that because it
- * answers 200 even without a valid key; instead a tiny 4-token chat completion is sent to
- * a currently-live model, which does enforce authentication (401/403 on a bad key).
+ * - [verifyKey] sends a tiny 4-token chat completion. `GET /v1/models` is NOT used for that
+ *   because it answers 200 even without a valid key; a chat completion enforces auth (401/403).
+ * - [chat] sends the personality system prompt plus the trimmed conversation and extracts the
+ *   assistant's text reply. It never throws for network/HTTP/parse problems; callers get a
+ *   structured outcome with a user-safe message.
  *
  * The API key is only ever placed in the Authorization header. It is never logged and never
- * included in a [ConnectionResult].
+ * included in a [ConnectionResult] or any chat outcome.
+ *
+ * On 2026-12-25 `z-ai/glm-5.3-flash` accepted requests on the phone but never returned
+ * response headers (it hung until timeout over both h2 and http/1.1), while
+ * `qwen/qwen4-35b-a3b` answered in about a second on the same connection. The live chat/test
+ * model is therefore qwen, with a second live model as fallback for empty/unreadable replies.
  */
 class NvidiaApi(
     private val client: OkHttpClient = defaultClient(),
     baseUrl: String = DEFAULT_BASE_URL,
     private val testModel: String = DEFAULT_TEST_MODEL,
+    private val chatModel: String = DEFAULT_CHAT_MODEL,
 ) {
     private val chatCompletionsUrl = baseUrl.trimEnd('/') + "/chat/completions"
 
@@ -56,21 +73,84 @@ class NvidiaApi(
             put("stream", false)
         }.toString()
 
-        val request = Request.Builder()
-            .url(chatCompletionsUrl)
-            .header("Authorization", "Bearer $key")
-            .header("Accept", "application/json")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
+        val request = request(key, payload)
         return try {
             client.newCall(request).await().use { response -> interpret(response.code) }
         } catch (e: IOException) {
             ConnectionResult.Failure(
-                "Could not reach NVIDIA (${e.javaClass.simpleName}). Check the connection and try again.",
+                if (e is SocketTimeoutException) {
+                    "NVIDIA took too long to respond (timeout). Check the connection and try again."
+                } else {
+                    "Could not reach NVIDIA (${e.javaClass.simpleName}). Check the connection and try again."
+                },
             )
         }
     }
+
+    /**
+     * Sends one chat completion request to [model]: [systemPrompt] first, then [turns] in order.
+     * A blank reply, malformed body or transport error comes back as a structured failure.
+     */
+    internal suspend fun chat(
+        apiKey: String,
+        systemPrompt: String,
+        turns: List<ChatTurn>,
+        model: String = chatModel,
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS,
+    ): NvidiaChatOutcome {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            return NvidiaChatOutcome.Failure(
+                "No NVIDIA API key is saved. Add your key in Settings.",
+                NvidiaChatOutcome.Failure.Kind.AUTH,
+            )
+        }
+        val payload = buildJsonObject {
+            put("model", model)
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        },
+                    )
+                    turns.forEach { turn ->
+                        add(
+                            buildJsonObject {
+                                put("role", turn.role.wire)
+                                put("content", turn.content)
+                            },
+                        )
+                    }
+                },
+            )
+            put("max_tokens", maxTokens)
+            put("temperature", DEFAULT_CHAT_TEMPERATURE)
+            put("stream", false)
+        }.toString()
+
+        return try {
+            client.newCall(request(key, payload)).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code !in 200..299) {
+                    httpFailure(response.code, model)
+                } else {
+                    parseChatBody(body)
+                }
+            }
+        } catch (e: IOException) {
+            NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
+        }
+    }
+
+    private fun request(key: String, payload: String): Request = Request.Builder()
+        .url(chatCompletionsUrl)
+        .header("Authorization", "Bearer $key")
+        .header("Accept", "application/json")
+        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+        .build()
 
     private fun interpret(code: Int): ConnectionResult = when {
         code in 200..299 -> ConnectionResult.Success("Connected. $testModel responded.")
@@ -82,21 +162,84 @@ class NvidiaApi(
         else -> ConnectionResult.Failure("Unexpected response from NVIDIA (HTTP $code).")
     }
 
+    private fun httpFailure(code: Int, model: String): NvidiaChatOutcome.Failure = when (code) {
+        401, 403 -> NvidiaChatOutcome.Failure(
+            "NVIDIA rejected the API key (HTTP $code). Check it in Settings.",
+            NvidiaChatOutcome.Failure.Kind.AUTH,
+        )
+        404, 410 -> NvidiaChatOutcome.Failure(
+            "The NVIDIA model $model is not available (HTTP $code).",
+            NvidiaChatOutcome.Failure.Kind.MODEL_UNAVAILABLE,
+        )
+        429 -> NvidiaChatOutcome.Failure(
+            "NVIDIA's rate limit is busy (HTTP 429). Try again in a moment.",
+            NvidiaChatOutcome.Failure.Kind.RATE_LIMITED,
+        )
+        in 500..599 -> NvidiaChatOutcome.Failure(
+            "NVIDIA had a service problem (HTTP $code). Try again shortly.",
+            NvidiaChatOutcome.Failure.Kind.SERVICE,
+        )
+        else -> NvidiaChatOutcome.Failure(
+            "NVIDIA returned an unexpected response (HTTP $code).",
+            NvidiaChatOutcome.Failure.Kind.OTHER,
+        )
+    }
+
+    private fun parseChatBody(body: String): NvidiaChatOutcome {
+        val root = try {
+            json.parseToJsonElement(body)
+        } catch (_: Exception) {
+            null
+        } as? JsonObject
+            ?: return NvidiaChatOutcome.Failure(
+                "NVIDIA sent a reply I could not read.",
+                NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY,
+            )
+        val choices = root["choices"] as? JsonArray
+            ?: return NvidiaChatOutcome.Failure(
+                "NVIDIA sent a reply I could not read.",
+                NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY,
+            )
+        val first = choices.firstOrNull() as? JsonObject
+        val message = first?.get("message") as? JsonObject
+        val content = (message?.get("content") as? JsonPrimitive)?.contentOrNull?.trim()
+        if (content.isNullOrEmpty()) {
+            return NvidiaChatOutcome.Failure(
+                "NVIDIA returned an empty reply.",
+                NvidiaChatOutcome.Failure.Kind.EMPTY_REPLY,
+            )
+        }
+        return NvidiaChatOutcome.Success(content)
+    }
+
+    private fun chatNetworkMessage(e: IOException): String = when (e) {
+        is SocketTimeoutException -> "NVIDIA took too long to answer. Check your connection and try again."
+        is UnknownHostException -> "I could not find NVIDIA. Check your internet connection and try again."
+        is ConnectException -> "I could not connect to NVIDIA. Check your connection and try again."
+        is SSLException -> "The secure connection to NVIDIA failed. Try again shortly."
+        else -> "Could not reach NVIDIA (${e.javaClass.simpleName}). Check the connection and try again."
+    }
+
     companion object {
         const val DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-        /**
-         * Live, low-cost model used for the credential ping (confirmed live against
-         * /v1/models on 2026-12-25). Revisit in Phase 3 when the brain's main model is chosen.
-         */
-        const val DEFAULT_TEST_MODEL = "z-ai/glm-5.3-flash"
+        /** Live model used for the credential ping and for normal chat (checked 2026-12-25). */
+        const val DEFAULT_TEST_MODEL = "qwen/qwen4-35b-a3b"
+        const val DEFAULT_CHAT_MODEL = DEFAULT_TEST_MODEL
+
+        /** Secondary live model tried when the primary reply is empty, unreadable or unavailable. */
+        const val DEFAULT_FALLBACK_MODEL = "google/gemma-3-12b-it"
+
+        const val DEFAULT_CHAT_MAX_TOKENS = 400
+        private const val DEFAULT_CHAT_TEMPERATURE = 0.6
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val json = Json { ignoreUnknownKeys = true }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

@@ -1,6 +1,7 @@
 package ai.blizi.feature.orb
 
 import ai.blizi.core.common.BliziMode
+import ai.blizi.core.common.BliziTone
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -37,8 +38,8 @@ private val IdleVisuals = ModeVisuals(
     accent = Color(0xFF5FD8FF),
     glow = Color(0xFF5FD8FF),
     bubbleTag = "BLIZI",
-    previewSummary = "Preview idle · calm breathing, slow rings, soft glow.",
-    previewFootnote = "Preview only · no microphone, model or task is running.",
+    previewSummary = "Idle · calm breathing, slow rings, soft glow.",
+    previewFootnote = "Resting state · no request is in flight.",
 )
 
 private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
@@ -82,6 +83,22 @@ private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
 
 fun modeVisuals(mode: BliziMode): ModeVisuals = ModeVisualsMap.getValue(mode)
 
+/** Summary line for the state-preview panel; live thinking/error use real wording, not "preview". */
+fun stateSummary(mode: BliziMode, isPreview: Boolean): String = when {
+    isPreview -> modeVisuals(mode).previewSummary
+    mode == BliziMode.THINKING -> "Thinking · amber glow, fast rings, radar sweep."
+    mode == BliziMode.ERROR -> "Error · stalled rings and a slow red pulse."
+    else -> modeVisuals(mode).previewSummary
+}
+
+/** Footnote for the state-preview panel. Live states never claim that nothing happened. */
+fun stateFootnote(mode: BliziMode, isPreview: Boolean): String = when {
+    isPreview -> modeVisuals(mode).previewFootnote
+    mode == BliziMode.THINKING -> "Live · waiting for NVIDIA to answer."
+    mode == BliziMode.ERROR -> "Live · the last request failed; the reason is in the conversation."
+    else -> modeVisuals(mode).previewFootnote
+}
+
 /**
  * Colour grading for the photo layers, applied as a graphics filter only (the PNG assets stay
  * untouched). Idle returns null so the reference photo is shown exactly as supplied.
@@ -100,42 +117,38 @@ private fun scaledColorFilter(red: Float, green: Float, blue: Float): ColorFilte
         ColorMatrix().apply { setToScale(red, green, blue, 1f) },
     )
 
-/** Time-of-day greeting used in the idle bubble. */
-fun greetingForHour(hourOfDay: Int): String = when (hourOfDay) {
-    in 5..11 -> "Good morning"
-    in 12..16 -> "Good afternoon"
-    else -> "Good evening"
-}
+/** Time-of-day greeting; single source of truth lives in [BliziTone] and is unit-tested. */
+fun greetingForHour(hourOfDay: Int): String = BliziTone.greetingForHour(hourOfDay)
 
 /**
- * Copy shown in the speech bubble. Idle is a real greeting based on saved setup; the other
- * states describe the Phase 2 preview and never claim that a task or call is happening.
+ * The live speech bubble: a real greeting that follows the local time of day and says honestly
+ * whether text chat is ready (NVIDIA key saved) or still needs setup.
  */
-fun bubbleCopy(mode: BliziMode, setup: InterfaceSetup, addressName: String, hourOfDay: Int): String {
+fun greetingCopy(setup: InterfaceSetup, addressName: String, hourOfDay: Int): String {
     val address = addressName.trim().ifEmpty { "Sir" }
     val greeting = "${greetingForHour(hourOfDay)}, $address."
-    return when (mode) {
-        BliziMode.IDLE -> if (setup.isComplete) {
-            "$greeting The interface is ready. Conversation arrives with Phase 3."
-        } else {
-            "$greeting Setup still needs ${naturalList(setup.missingLabels)}. Open Settings when you are ready."
-        }
-        BliziMode.LISTENING ->
-            "Listening preview: the rings quicken and ripples spread the way they will when Blizi listens for your voice."
-        BliziMode.THINKING ->
-            "Thinking preview: amber light, faster rings and a sweep for the moment Blizi works through a plan."
-        BliziMode.SPEAKING ->
-            "Speaking preview: the glow, breathing and bars follow the audio level as Blizi will when it speaks."
-        BliziMode.EXECUTING ->
-            "Executing preview: the rings tick in measured steps as they will while a task is under way."
-        BliziMode.ERROR ->
-            "Error preview: the rings hold still and the red glow makes a problem plain."
+    return if (setup.hasNvidiaKey) {
+        "$greeting At your service. What shall we look into?"
+    } else {
+        "$greeting Text chat needs an NVIDIA key. Add one in Settings and I am at your service."
     }
 }
 
-private fun naturalList(items: List<String>): String = when (items.size) {
-    0 -> ""
-    1 -> items[0]
-    2 -> "${items[0]} and ${items[1]}"
-    else -> items.dropLast(1).joinToString(", ") + " and " + items.last()
+/**
+ * Copy shown in the speech bubble while previewing one of the animated states. Preview lines
+ * describe what the animation represents and never claim that a call, microphone or task is live.
+ */
+fun previewBubbleCopy(mode: BliziMode): String = when (mode) {
+    BliziMode.IDLE ->
+        "Idle: calm breathing, slow rings and a soft glow while Blizi waits for your next message."
+    BliziMode.LISTENING ->
+        "Listening preview: the rings quicken and ripples spread the way they will when Blizi listens for your voice."
+    BliziMode.THINKING ->
+        "Thinking preview: amber light, faster rings and a sweep for the moment Blizi works through a plan."
+    BliziMode.SPEAKING ->
+        "Speaking preview: the glow, breathing and bars follow the audio level as Blizi will when it speaks."
+    BliziMode.EXECUTING ->
+        "Executing preview: the rings tick in measured steps as they will while a task is under way."
+    BliziMode.ERROR ->
+        "Error preview: the rings hold still and the red glow makes a problem plain."
 }

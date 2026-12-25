@@ -1,0 +1,232 @@
+package ai.blizi.feature.brain
+
+import java.time.LocalDateTime
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+class BliziBrainTest {
+
+    private lateinit var server: MockWebServer
+    private val testKey = "nvapi-brain-unit-secret-1234567890"
+    private val evening = LocalDateTime.of(2026, 12, 25, 21, 5)
+    private val question = listOf(ChatTurn(ChatRole.USER, "What can you do?"))
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun api(): NvidiaApi = NvidiaApi(
+        client = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build(),
+        baseUrl = server.url("/v1").toString(),
+        testModel = "test/primary",
+        chatModel = "test/primary",
+    )
+
+    private fun brain(): BliziBrain = BliziBrain(
+        api = api(),
+        primaryModel = "test/primary",
+        fallbackModel = "test/fallback",
+    )
+
+    private fun completion(content: String): String =
+        """{"choices":[{"message":{"role":"assistant","content":"$content"}}]}"""
+
+    private suspend fun BliziBrain.ask(turns: List<ChatTurn> = question, key: String? = testKey): ChatResult =
+        reply(apiKey = key, addressName = "Captain", now = evening, conversation = turns)
+
+    private fun chat(model: String, content: String) =
+        MockResponse().setResponseCode(200).setBody(
+            """{"model":"$model","choices":[{"message":{"role":"assistant","content":"$content"}}]}""",
+        )
+
+    @Test
+    fun `primary success sends the personality prompt and conversation once`() = runTest {
+        server.enqueue(chat("test/primary", "I can hold a conversation for now, Captain."))
+
+        val result = brain().ask()
+
+        assertTrue(result is ChatResult.Reply)
+        val reply = result as ChatResult.Reply
+        assertEquals("I can hold a conversation for now, Captain.", reply.text)
+        assertEquals("test/primary", reply.model)
+        assertFalse(reply.usedFallback)
+        assertEquals(1, server.requestCount)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"model\":\"test/primary\""))
+        assertTrue(body.contains("You are Blizi"))
+        assertTrue(body.contains("\\\"Captain\\\""))
+        assertTrue(body.contains("Friday 25 December 2026, 21:05"))
+        assertTrue(body.contains("What can you do?"))
+    }
+
+    @Test
+    fun `empty reply is retried once with the primary model`() = runTest {
+        server.enqueue(chat("test/primary", " "))
+        server.enqueue(chat("test/primary", "A useful answer, Captain."))
+
+        val result = brain().ask()
+
+        val reply = result as ChatResult.Reply
+        assertEquals("A useful answer, Captain.", reply.text)
+        assertEquals("test/primary", reply.model)
+        assertFalse(reply.usedFallback)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/primary\""))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/primary\""))
+    }
+
+    @Test
+    fun `a second empty reply falls back to the secondary model`() = runTest {
+        server.enqueue(chat("test/primary", ""))
+        server.enqueue(chat("test/primary", ""))
+        server.enqueue(chat("test/fallback", "Salvaged by the second model."))
+
+        val result = brain().ask()
+
+        val reply = result as ChatResult.Reply
+        assertEquals("Salvaged by the second model.", reply.text)
+        assertEquals("test/fallback", reply.model)
+        assertTrue(reply.usedFallback)
+        assertEquals(3, server.requestCount)
+        repeat(2) { assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/primary\"")) }
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/fallback\""))
+    }
+
+    @Test
+    fun `unreadable primary reply is retried then falls back`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[]}"""))
+        server.enqueue(chat("test/fallback", "Readable again."))
+
+        val result = brain().ask()
+
+        val reply = result as ChatResult.Reply
+        assertEquals("Readable again.", reply.text)
+        assertTrue(reply.usedFallback)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `unavailable primary model goes straight to the fallback`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(chat("test/fallback", "Fallback is available."))
+
+        val result = brain().ask()
+
+        val reply = result as ChatResult.Reply
+        assertEquals("Fallback is available.", reply.text)
+        assertEquals("test/fallback", reply.model)
+        assertTrue(reply.usedFallback)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/primary\""))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/fallback\""))
+    }
+
+    @Test
+    fun `fallback failure is reported plainly and never leaks the key`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        val result = brain().ask()
+
+        assertTrue(result is ChatResult.Failure)
+        val failure = result as ChatResult.Failure
+        assertTrue(failure.reason.contains("503"))
+        assertFalse(failure.reason.contains(testKey))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `auth, rate limit and service errors are not retried or sent to the fallback`() = runTest {
+        for (code in listOf(401, 403, 429, 500)) {
+            server.enqueue(MockResponse().setResponseCode(code))
+
+            val result = brain().ask()
+
+            assertTrue("HTTP $code should fail", result is ChatResult.Failure)
+            assertTrue((result as ChatResult.Failure).reason.contains("HTTP $code"))
+            assertFalse(result.reason.contains(testKey))
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `missing key fails before any request`() = runTest {
+        for (key in listOf(null, "", "   ")) {
+            val result = brain().ask(key = key)
+            assertTrue(result is ChatResult.Failure)
+            assertTrue((result as ChatResult.Failure).reason.contains("No NVIDIA API key"))
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `blank conversation fails before any request`() = runTest {
+        val result = brain().ask(turns = listOf(ChatTurn(ChatRole.USER, "   ")))
+        assertTrue(result is ChatResult.Failure)
+        assertTrue((result as ChatResult.Failure).reason.contains("nothing to send"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `prepareConversation drops blanks, orphan leading replies and anything after the last user turn`() {
+        val orphaned = listOf(
+            ChatTurn(ChatRole.ASSISTANT, "orphan greeting"),
+            ChatTurn(ChatRole.USER, "first"),
+            ChatTurn(ChatRole.ASSISTANT, "reply"),
+        )
+        // A reply with no following user turn is trimmed: the request must end on the user's turn.
+        assertEquals(listOf(ChatTurn(ChatRole.USER, "first")), BliziBrain.prepareConversation(orphaned))
+        val multiTurn = listOf(
+            ChatTurn(ChatRole.USER, "first"),
+            ChatTurn(ChatRole.ASSISTANT, "reply"),
+            ChatTurn(ChatRole.USER, "second"),
+        )
+        assertEquals(multiTurn, BliziBrain.prepareConversation(multiTurn))
+        val trailing = listOf(
+            ChatTurn(ChatRole.USER, "first"),
+            ChatTurn(ChatRole.USER, "   "),
+            ChatTurn(ChatRole.ASSISTANT, "dangling reply"),
+        )
+        assertEquals(listOf(ChatTurn(ChatRole.USER, "first")), BliziBrain.prepareConversation(trailing))
+        assertEquals(emptyList<ChatTurn>(), BliziBrain.prepareConversation(listOf(ChatTurn(ChatRole.ASSISTANT, "hi"))))
+    }
+
+    @Test
+    fun `prepareConversation keeps the newest window starting on a user turn`() {
+        val turns = (1..13).flatMap { n ->
+            listOf(ChatTurn(ChatRole.USER, "U$n"), ChatTurn(ChatRole.ASSISTANT, "A$n"))
+        }.dropLast(1) // 25 turns: U1, A1, ..., U13
+        val prepared = BliziBrain.prepareConversation(turns)
+
+        assertTrue(prepared.size <= BliziBrain.MAX_HISTORY_TURNS)
+        assertEquals(ChatRole.USER, prepared.first().role)
+        assertEquals(ChatRole.USER, prepared.last().role)
+        assertEquals("U13", prepared.last().content)
+        // Because the 20-turn window starts on an assistant turn, it is trimmed to the next user turn.
+        assertEquals("U4", prepared.first().content)
+        assertEquals(19, prepared.size)
+    }
+}

@@ -1,25 +1,31 @@
-# Blizi - Handoff after Phase 2 + system presence plan (2026-12-25)
+# Blizi - Handoff after Phase 3 (real text chat with the NVIDIA brain) - 2026-12-25
 
-User-facing state: **Phase 2 (photo-orb interface + six animated preview states) is implemented, host-tested and
-committed as version 0.2.0. The 0.2.0 APK has since been installed on the phone (`adb install -r` reported
-"Success"; versionCode 2 / versionName 0.2.0), but the agent has NOT launched it, seen it on screen or run any
-on-device checks - the user is testing the interface themselves.** Per the standing rules, Phase 3 must not start
-until a **phone screenshot of the Phase 2 interface is captured and shown to the user** and the user gives an
-explicit OK.
+User-facing state: **Phase 3 (0.3.0) is implemented, host-tested, installed on the phone (`adb install -r`
+reported "Success"; versionCode 3 / versionName 0.3.0, app data and saved keys preserved) and partially
+verified on-device. The phone then disconnected from adb mid-verification (see "Phase 3 device checks" below
+for what was and was not confirmed). Phase 4 (voice) has NOT started and must not start without the user's
+explicit approval.**
 
-Later on 2026-12-25 the user added a new goal: **Blizi should feel like she IS the phone** - settable as Home
+On 2026-12-25 the user approved Phase 3 and asked to (a) keep the orb's moving scan lines clipped to the
+orb circle with soft edges so no rectangle shows, (b) check NVIDIA "Test connection" passes on the phone
+after an earlier timeout and find the cause if it still failed, (c) make the greeting follow the time of
+day, and (d) not start Phase 4 without approval. All of that is done (sections "How Phase 3 works" and
+"Phase 3 verification" below).
+
+Earlier on 2026-12-25 the user added a new goal: **Blizi should feel like she IS the phone** - settable as Home
 screen and default Digital Assistant, available in the background, starts after reboot, controls any app and
-supported system settings, with the limits Android imposes without root. They asked for **plan only; do not start
-Phase 3**. Only `BLIZI_BUILD_PROMPT.md` and this file were changed (no code, manifest, permissions or version
-changes). The master plan is now 10 phases; see **System presence plan** below.
+supported system settings, with the limits Android imposes without root. They asked for **plan only; Phase 3
+had not started then**. Only `BLIZI_BUILD_PROMPT.md` and this file were changed for that plan (no code,
+manifest, permissions or version changes). The master plan is now 10 phases; see **System presence plan**
+below. Phase 3 began only after the user's later explicit approval.
 
 ## What Blizi is
 
 Jarvis-style Android assistant (Kotlin + Jetpack Compose). Master spec: `BLIZI_BUILD_PROMPT.md`.
 User's only interface photo: `interface/reference-idle.jpeg` (738x1599, tracked in git — do not lose it).
 
-- Package / applicationId: `ai.blizi.app` · versionName `0.2.0` · versionCode 2 · minSdk 26 · target/compileSdk 35
-  (`BliziInfo.VERSION = "0.2.0"`, `BliziInfo.PHASE = 2`).
+- Package / applicationId: `ai.blizi.app` · versionName `0.3.0` · versionCode 3 · minSdk 26 · target/compileSdk 35
+  (`BliziInfo.VERSION = "0.3.0"`, `BliziInfo.PHASE = 3`). Phase 2 was 0.2.0 / versionCode 2.
 - Build stack (pinned to cached artifacts): Gradle 8.9 wrapper, AGP 8.7.3, Kotlin 2.0.21, KSP 2.0.21-1.0.28,
   Compose BOM 2024.12.01 (material3 1.3.1), Room 2.6.1, OkHttp 4.12.0, kotlinx-serialization-json 1.7.3.
 - Build/test commands (use the wrapper, host has no `gradle` on PATH):
@@ -39,15 +45,15 @@ User's only interface photo: `interface/reference-idle.jpeg` (738x1599, tracked 
 
 | Module | Type | Contents |
 |---|---|---|
-| `:core:common` | pure JVM | `BliziInfo`, `BliziMode` (six states + `next()`), `OrbDynamics` (pure motion/timing/audio math), `LogLevel`, `LogRecord`, `BliziLog`, `LogStore`, `ConnectionResult`, `SecretRedactor` |
+| `:core:common` | pure JVM | `BliziInfo`, `BliziMode` (six states + `next()`), `OrbDynamics` (pure motion/timing/audio math), `OrbScan` (pure scan-overlay disc/edge-mask geometry), `BliziTone` (time-of-day greeting + part of day), `LogLevel`, `LogRecord`, `BliziLog`, `LogStore`, `ConnectionResult`, `SecretRedactor` |
 | `:core:data` | Android lib + Room/KSP | `KeystoreSecretStore` (AES-256-GCM via AndroidKeyStore, key alias `blizi_master_key_v1`, prefs `blizi_secrets`), `SecretStore`, `SecretKeys`, `SettingsRepository` (non-secret prefs `blizi_settings`), `BliziDatabase` (`blizi.db`, table `logs`), `DatabaseLog` |
 | `:core:ui` | Compose lib | `BliziTheme`/`BliziPalette` (dark cyan), `BliziTopBar`, `StatusBadge` |
-| `:feature:brain` | Android lib | `NvidiaApi.verifyKey()` |
+| `:feature:brain` | Android lib | `NvidiaApi` (`verifyKey()` + internal `chat()`), `BliziBrain` (retry/fallback policy + history window), `BliziPersonality` (system prompt), `ChatTypes` (`ChatRole`, `ChatTurn`, `ChatResult`, `NvidiaChatOutcome`) |
 | `:feature:voice` | Android lib | `FishAudioApi.verify()` |
 | `:feature:settings` | Compose lib | `SettingsViewModel` + `SettingsScreen` |
 | `:feature:logs` | Compose lib | `LogsViewModel` + `LogsScreen` |
-| `:feature:interface` | Compose lib (new in Phase 2) | layer PNGs + `OrbClock.kt`, `BliziOrb.kt`, `BliziInterfaceScreen.kt`, `BliziHomeRoute.kt`, `InterfaceStyle.kt`. **Gradle namespace / Kotlin package is `ai.blizi.feature.orb`** because Gradle rejects `interface` (Java keyword) in a namespace; the module path is still `:feature:interface`. |
-| `:app` | application | `BliziApplication`, `AppContainer` (manual DI), `MainActivity`, `BliziNavHost`, `HomeScreen` (now a thin `HomeRoute`: maps `SettingsRepository.keyStatus` → `InterfaceSetup` booleans + address name, logs preview changes, hosts `BliziHomeRoute`), manifest/icon/resources |
+| `:feature:interface` | Compose lib (new in Phase 2) | layer PNGs + `OrbClock.kt`, `BliziOrb.kt` (scan overlay now circular-clipped + soft-edged), `BliziInterfaceScreen.kt` (Phase 3 text chat UI), `BliziHomeRoute.kt`, `InterfaceStyle.kt` (setup/mode visuals/copy; greeting via `BliziTone`), `ChatUi.kt` (`ChatSpeaker`, `ChatBubble`, `ChatUiState`). **Gradle namespace / Kotlin package is `ai.blizi.feature.orb`** because Gradle rejects `interface` (Java keyword) in a namespace; the module path is still `:feature:interface`. |
+| `:app` | application | `BliziApplication`, `AppContainer` (manual DI), `MainActivity`, `BliziNavHost`, `HomeScreen` (thin `HomeRoute`: maps `SettingsRepository.keyStatus` → `InterfaceSetup` booleans + address name, hosts `HomeChatViewModel` and `BliziHomeRoute`), `HomeChatViewModel` (Phase 3 conversation state, calls `BliziBrain`, logs lengths/outcomes only), manifest/icon/resources |
 
 ## How Phase 2 works
 
@@ -147,7 +153,106 @@ User's only interface photo: `interface/reference-idle.jpeg` (738x1599, tracked 
 - Phase 1 features kept: Settings and Logs open from the Home header icons; Settings/NVIDIA/Fish/Logs code,
   database, redaction and key storage are untouched; no new permissions were added (check manifest unchanged).
 
-## System presence plan - "Blizi is the phone" (revised 2026-12-25, plan only)
+## How Phase 3 works (text chat with the NVIDIA brain)
+
+### NVIDIA diagnosis (2026-12-25) and client changes
+
+- Root cause of the earlier phone timeout: **`z-ai/glm-5.3-flash` accepted the chat request but never returned
+  response headers** (it hung until read timeout over both HTTP/2 and forced HTTP/1.1). The phone's
+  network/DNS/TLS were fine: `GET /v1/models` returned 200 without auth, and `qwen/qwen4-35b-a3b` answered in
+  about 0.9 s on the phone with the user's saved key. Forced HTTP/1.1 was removed; the default
+  `NvidiaApi.defaultClient()` keeps connect 15 s / read 60 s / call 90 s / `retryOnConnectionFailure(true)`.
+  Temporary `NvidiaNetworkTrace`/`EventListener` plumbing was removed (`AppContainer` back to plain
+  `NvidiaApi()`).
+- Live `/v1/models` list (fetched from the PC, 33 models) included `qwen/qwen4-35b-a3b` and
+  `google/gemma-3-12b-it`. `DEFAULT_TEST_MODEL = DEFAULT_CHAT_MODEL = "qwen/qwen4-35b-a3b"`;
+  `DEFAULT_FALLBACK_MODEL = "google/gemma-3-12b-it"` (fallback is live-listed only, not yet chat-tested live).
+- `NvidiaApi.verifyKey()` behaviour unchanged (tiny 4-token completion, `max_tokens=4`, `temperature=0`,
+  `stream=false`, friendly messages incl. timeout).
+- `NvidiaApi.chat(apiKey, systemPrompt, turns, model, maxTokens=400)` (internal): POST `{base}/chat/completions`
+  with `Authorization: Bearer <key>`, messages = system prompt then turns in order, `temperature=0.6`,
+  `stream=false`; trims the reply. Never throws: network/HTTP/parse problems become `NvidiaChatOutcome.Failure`
+  with a `Kind` (`AUTH`, `MODEL_UNAVAILABLE`, `RATE_LIMITED`, `SERVICE`, `EMPTY_REPLY`, `UNREADABLE_REPLY`,
+  `NETWORK`, `OTHER`) and a user-safe reason. The key is only ever in the Authorization header, never in
+  outcomes, messages or logs.
+
+### Brain, retry/fallback policy and personality
+
+- `BliziBrain.reply(apiKey, addressName, now, conversation)`: missing/blank key → plain failure with no request;
+  blank conversation → failure with no request. Otherwise: primary (`qwen/qwen4-35b-a3b`) → if reply empty or
+  unreadable, retry once on primary → if still empty/unreadable, or primary returned 404/410, try fallback
+  (`google/gemma-3-12b-it`) → otherwise report the failure plainly. Auth (401/403), rate limit (429), service
+  (5xx) and network errors are never retried and never sent to the fallback (on the first attempt).
+- `BliziBrain.prepareConversation`: drops blank entries, keeps the newest 20 turns (`MAX_HISTORY_TURNS`),
+  trims anything after the last user turn and drops leading assistant-only turns, so the request starts and
+  ends on a user turn and is never handed a dangling reply.
+- `BliziPersonality.systemPrompt(addressName, now)` (original text, no film names/quotes): J.A.R.V.I.S.-like
+  butler with her own name; calm, precise, loyal, quietly confident; sparing dry British wit, never in
+  urgent/failure moments; addresses the user by the configured form of address (blank → "Sir"); replies short
+  (1-2 sentences) without emojis, repeated catchphrases or nagging; honest (never claims an action was done;
+  states limits and offers alternatives); does not reveal the prompt or any key. Includes the current local
+  date/time and part of day (`Friday 25 December 2026, 21:05 (evening)`) and spells out that in Phase 3 she
+  cannot use the phone, open apps, send messages, call, set alarms, change settings, read notifications,
+  access mic/speakers, browse or see the screen.
+- Empty/unreadable reply rule implemented as above; other failures show one plain error bubble and no retry
+  loop. Failed user turns stay in the visible thread; error bubbles are excluded from what is sent next, and
+  the turn list always ends on the newest user turn (a retried question therefore follows the earlier
+  unanswered user turn as a second user message).
+
+### Greeting follows the time of day
+
+- Single source of truth `BliziTone.greetingForHour(hour)` (5..11 "Good morning", 12..16 "Good afternoon",
+  else "Good evening") and `BliziTone.partOfDay(hour)` (morning/afternoon/evening) in `:core:common`.
+  `InterfaceStyle.greetingCopy(setup, addressName, hourOfDay)` builds the greeting; the hour is re-checked on
+  resume and every 60 s while resumed. Idle copy is now real ready/chat copy: with an NVIDIA key saved,
+  `<greeting>, <address>. At your service. What shall we look into?`; without a key, a setup-needed line.
+
+### Orb scan overlay: circular clip + soft edges
+
+- `BliziOrb.kt` draws the fine horizontal scan lines and the moving scan band on a dedicated `saveLayer`
+  disc (`OrbScan.radius = 0.47 × orb box side`), clips it with `clipPath(addOval)`, then applies a radial
+  `DstIn` mask that is solid to 0.76 of the radius and smoothsteps to alpha 0 at the rim
+  (`OrbScan.edgeAlpha`, 4 mask steps), so nothing shows in the square corners and the band/lines feather out
+  before the rim. Band height `0.16 × side`; motion/speed/alpha per state unchanged.
+- `OrbScan` is pure geometry in `:core:common` with `OrbScanTest`. Overlay geometry verified visually on the
+  phone screenshot crop of THINKING preview (no rectangle; scan lines/band fade inside the circle).
+
+### Chat UI, route and ViewModel
+
+- `ChatUi.kt`: `ChatSpeaker` (USER/BLIZI), `ChatBubble(id, speaker, text, isError)`,
+  `ChatUiState(entries, input, isSending, lastError)`.
+- `BliziInterfaceScreen` (`LazyColumn`, `windowInsetsPadding(WindowInsets.safeDrawing)`), top to bottom:
+  header (BLIZI, dot + `PHASE 3`, Settings, Logs) → orb hero → state label → speech bubble (live tags
+  `BLIZI · THINKING` / `BLIZI · ERROR`; preview tags `BLIZI · <MODE> PREVIEW`; greeting for live idle) →
+  either the conversation thread (shown when not previewing and entries exist: `CONVERSATION` header +
+  `NEW CHAT` button, right-aligned `YOU` bubbles, left `BLIZI` bubbles, red `BLIZI · NOT DELIVERED` error
+  bubble, spinner `ThinkingRow` while sending) or the `STATE PREVIEW` panel with six 48 dp chips →
+  pinned composer (enabled `BasicTextField` with `KeyboardActions`/IME Send, placeholder `Message Blizi…`, or
+  `Add an NVIDIA key in Settings` when no key; the whole field area is clickable to focus; 52 dp arrow send
+  button enabled when key saved, not sending and input non-blank; focus cleared on send) → footer
+  `PHASE 3 · TEXT CHAT · NO PHONE ACTIONS YET`.
+- `BliziHomeRoute` maps state: `chat.isSending → THINKING` (live), else preview ordinal → preview mode,
+  else `chat.lastError != null → ERROR` (live), else `IDLE` (live). Sending from preview clears the preview.
+  Tapping the orb/`NEW CHAT` in live mode dismisses the error (orb back to IDLE); `NEW CHAT` is allowed at
+  any time and cancels an in-flight request (thread cleared, draft input kept, orb returns to IDLE). Logs
+  changed orb state as `Preview state -> X` / `Live state -> X` under `Blizi/Interface`.
+- `HomeChatViewModel`: Compose-state `uiState`; `send()` appends the user bubble, snapshots turns, address and
+  time on the main thread, reads the key on `Dispatchers.IO` via `repository.nvidiaApiKey()`, calls
+  `brain.reply`, appends the reply bubble or error bubble + `lastError`, guarded by `conversationId`.
+  Input capped at 4000 chars. Logs under `Blizi/Chat` only lengths, model names and outcomes
+  (`Chat message sent (N chars); asking NVIDIA`, `Reply received (N chars, model=…)`, `Chat request
+  failed: <safe reason>`, `Chat request cancelled; conversation cleared`) - never message text or keys.
+  The thread lives in the ViewModel only: survives rotation and back-stack while Home exists, is lost on
+  process death, and is never written to disk or logs.
+- `HomeScreen.kt`: `HomeRoute(repository, nvidiaApi, log, onOpenSettings, onOpenLogs)` creates the
+  ViewModel via `viewModelFactory` with `BliziBrain(nvidiaApi)` and collects `keyStatus`/`addressName`;
+  `app/build.gradle.kts` added `androidx.lifecycle:lifecycle-viewmodel-compose`; `BliziNavHost` passes
+  `container.nvidiaApi`; `SettingsScreen` About now reads "Photo-orb interface with six animated states and
+  real text chat with the NVIDIA brain. Voice arrives in Phase 4; phone actions are not available yet."
+- No manifest changes: the only permission is still `android.permission.INTERNET`. No voice, mic, TTS,
+  phone actions, tools, storage or new components.
+
+## System presence plan - "Blizi is the phone" (revised 2026-12-25, plan revised; Phase 3 now done)
 
 Canonical spec: `BLIZI_BUILD_PROMPT.md` (sections 6-9 were updated/added). This section records the decisions and
 research behind that revision so the next session does not have to re-derive them. **No presence code exists yet.**
@@ -157,9 +262,9 @@ research behind that revision so the next session does not have to re-derive the
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Skeleton, Settings, keys, logs | Done, 0.1.0 |
-| 2 | Photo-orb interface + six animated preview states | Code done/committed, installed 0.2.0, phone checks + screenshot + user OK pending |
-| 3 | Text chat with the NVIDIA brain + personality | Not started; waits for user OK after seeing a Phase 2 phone screenshot |
-| 4 | Voice in + Fish Audio out, real audio level drives speaking | Not started |
+| 2 | Photo-orb interface + six animated preview states | Done, 0.2.0; Phase 2 device checks were not formally completed (see Phase 3 device checks for what was re-checked on 0.3.0) |
+| 3 | Text chat with the NVIDIA brain + personality (plus greeting by time of day, orb scan circular clip) | Done, 0.3.0; installed and partially verified on phone (phone disconnected from adb mid-check; remaining checks listed below) |
+| 4 | Voice in + Fish Audio out, real audio level drives speaking | **Not started - blocked until the user explicitly approves Phase 4** |
 | 5 | Phone tools & supported settings: typed tool registry, apps, NotificationListener, official system controls + Settings panels | Not started |
 | 6 | Screen control in any app: AccessibilityService, overlay + STOP, multi-step tasks, ask-before gates, best-effort Quick Settings with read-back | Not started |
 | 7 | Presence: default Home + default Digital Assistant roles, VoiceInteractionService, persistent FGS + notification, boot start, battery/OEM onboarding | Not started |
@@ -167,7 +272,8 @@ research behind that revision so the next session does not have to re-derive the
 | 9 | Memory & learning from mistakes | Not started (was Phase 8) |
 | 10 | Hardening + full acceptance (reboot, Doze, revoke-access, leak scans, battery) | Not started (new) |
 
-Phase 2 UI copy ("Text chat arrives in Phase 3", "voice in Phase 4") is still correct. Phases 1-6 keep their old
+Phase 3 (0.3.0) implements the old "text chat arrives in Phase 3" slot; the UI now says voice arrives in Phase 4
+and phone actions are not available yet. Phases 1-6 keep their old
 numbers; only old "7 wake word + background" splits into 7 (presence) + 8 (wake word), old 8 becomes 9, and a
 verification phase 10 is added.
 
@@ -342,116 +448,176 @@ verification phase 10 is added.
 
 ## Verified (host, 2026-12-25; no phone involved)
 
-- `:core:common:test` — **24/24 pass**: `SecretRedactorTest` 11, `OrbDynamicsTest` 13 (cycle order, distinct dial
-  angles per mode, thinking/listening speed relative to idle, counter-rotation, stepped executing rotation, error
-  near-stall under 2°, breathing range and amplitude differences, audio-level-only-on-speaking scale/glow,
-  distinct glow/particle/scan parameters per mode, ripples only while listening, sweep only thinking, progress arc
-  only executing, equalizer bars collapse at silence / scale with level / clamp, preview envelope bounded with
-  speech-like variance, smoothing attack > release and clamping incl. NaN).
-- `:feature:brain:testDebugUnitTest` — 9/9 pass. `:feature:voice:testDebugUnitTest` — 11/11 pass.
-- `:app:assembleDebug` — BUILD SUCCESSFUL, `app/build/outputs/apk/debug/app-debug.apk` = 12,526,914 bytes
-  (Phase 1 was 10,771,749 bytes; +~1.75 MB for the three PNG layers).
-- `:app:lintDebug` — BUILD SUCCESSFUL, **0 errors**, 43 warnings, none in Phase 2 files: 36 `GradleDependency`,
-  6 `AndroidGradlePluginVersion`, 1 `ObsoleteSdkInt` (the latter three categories are pre-existing).
-- `:feature:interface:compileDebugKotlin` — clean, no warnings (fixed deprecated `Icons.Filled.List/ArrowForward`
-  to `Icons.AutoMirrored.Filled.*`).
-- An independent read-only review of the Phase 2 code raised six points; all were fixed before commit:
-  spring-back could stick if the orb was tapped mid-settle, a consumed pointer could fire a tap, spring-back was
-  not lifecycle-gated, the greeting hour was frozen at first composition, 36 dp chips / fixed hero rows were not
-  accessible, and two bubble lines implied a live task. (Fixes are build-verified only; the runtime behaviour of
-  each still needs the on-device checks below.)
-- Host layer composites reviewed: `artifacts/phase2/preview/*.png` show the rings rotating with no stray source
-  text and no visible seam at the layer fades.
+### Phase 3 host verification
 
-## NOT yet verified - on-device checks have not been run
+- `:core:common:test` - **29/29 pass**: `BliziToneTest` 2 (greeting boundaries 0/4 → evening, 5/11 → morning,
+  12/16 → afternoon, 17/23 → evening; part-of-day matches), `OrbScanTest` 3 (radius/band geometry, edge mask
+  solid → smoothstep fade → 0 at rim, circle half-chord incl. outside rim), `SecretRedactorTest` 11,
+  `OrbDynamicsTest` 13.
+- `:feature:brain:testDebugUnitTest` - **32/32 pass**: `NvidiaApiTest` 9 (existing verifyKey tests),
+  `NvidiaApiChatTest` 10 (payload order system → user/assistant turns, model/max_tokens/temperature/stream,
+  Authorization header, trimmed reply, blank/empty-choices/null-content → EMPTY_REPLY, malformed JSON/missing
+  choices/wrong type → UNREADABLE_REPLY, 401/403 → AUTH, 404/410 → MODEL_UNAVAILABLE, 429 → RATE_LIMITED,
+  5xx → SERVICE, timeout and unreachable server → NETWORK, blank key → AUTH with 0 requests; no test key in
+  any failure message), `BliziBrainTest` 11 (primary success sends prompt + prepared turns once; empty →
+  retry → success (2 requests); empty twice → fallback (3 requests, 3rd uses fallback model,
+  `usedFallback=true`); unreadable → retry → fallback; 404 → fallback directly (2 requests); fallback failure
+  reported plainly with no key leak; 401/403/429/500 not retried and not sent to fallback (1 request each);
+  missing/blank key and blank conversation fail with 0 requests; `prepareConversation` blank/orphan/trailing
+  trimming and 20-turn window starting and ending on a user turn), `BliziPersonalityTest` 2 (persona, address,
+  blank address → "Sir", local date/time + part of day, Phase 3 limits, honesty/no-key-disclosure lines, no
+  film names).
+- `:feature:voice:testDebugUnitTest` - **11/11 pass** (unchanged).
+- `:app:assembleDebug` - BUILD SUCCESSFUL, `app/build/outputs/apk/debug/app-debug.apk` = **12,601,303 bytes**
+  (Phase 2 was 12,526,914). SHA-256 `5BF786CC9336AB76E7F0EAC30B706FDD2908EAB1DBC8CAA1FCEA96415F699D4F`.
+- `:app:lintDebug` - BUILD SUCCESSFUL, **0 errors**, 43 warnings (same categories/count as Phase 2; none in
+  Phase 3 or orb files: 36 `GradleDependency`, 6 `AndroidGradlePluginVersion`, 1 `ObsoleteSdkInt`).
+- Merged manifest permissions: still only `android.permission.INTERNET` (plus the AGP-generated
+  `ai.blizi.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`); no source manifest changes.
 
-During Phase 2 development `adb devices -l` was empty and there is no emulator/AVD/system image on this PC, so all
-work was host-only. Later the phone came online (serial `13016374BW000173`, `device`; an earlier attempt was
-`offline` until the phone was unlocked/accepted debugging) and the agent installed the 0.2.0 APK only, as the user
-requested ("install only I will test myself"). The agent did not launch the app, tap anything, capture screenshots
-or inspect logs/DB. The user is testing the build on the phone; **there is no phone screenshot in `artifacts/phase2/`
-yet.** Remaining checks:
+### Phase 2 host record (kept; 0.2.0)
 
-1. **Launch & Home render** (install done): `adb install -r app\build\outputs\apk\debug\app-debug.apk` reported
-   `Success` at 2026-12-25 01:55:10 local time over the 0.1.0 build (`firstInstallTime` stayed 00:41:26, so app data
-   and saved keys were preserved). Still to verify: launch the app and confirm Home does not crash. Do **not** clear
-   app data (keeps the user's saved encrypted keys). Use the focus-guarded helper (`artifacts/phase1/ui.ps1`,
-   refuses to tap unless `mCurrentFocus` contains `ai.blizi.app`; the user uses the phone concurrently).
-2. **Home screenshot**: capture `artifacts/phase2/01_home_idle.png` (1080×2436) and inspect: orb layers aligned,
-   no baked source labels, halo blends into page gradient, SETUP · READY (keys are saved), header icons, bubble
-   greeting, preview panel, disabled composer + footer all on screen without clipping, status/nav insets respected.
-3. **Six states**: tap the orb through Idle→Listening→Thinking→Speaking→Executing→Error→Idle (and check chips);
-   screenshot each state; confirm they look clearly different (teal ripples, amber sweep, ice bars driven by the
-   synthetic envelope, periwinkle stepped ring + comet arc, red stalled pulse), rotations look smooth, no seams,
-   no holes/patches, no leftover text from the source photo.
-4. **Gestures**: drag on orb → parallax, release springs back; tap still cycles; vertical scrolling of the page
-   works on a short screen; orb click does not conflict with scroll; TalkBack/semantics not tested.
-5. **Navigation**: Settings and Logs icons open their screens and back returns to Home; Settings About shows
-   "Blizi 0.2.0 · Phase 2" + new copy; Settings/Logs functionality unchanged.
-6. **Battery/lifecycle**: turn the screen off / background the app while on SPEAKING and THINKING (fastest
-   animations) and verify the animation clock stops (e.g. `dumpsys gfxinfo ai.blizi.app` frame counts / CPU
-   sampling do not advance while screen off) and resumes without a visible jump when turned back on. Not measured.
-7. **Logs & leak scan**: cycle all six states; pull `databases/blizi.db` + `-wal` + `-shm` via `run-as` and query
-   with `node:sqlite` — expect Info rows tag `Interface`, message `Preview state -> <MODE>` (redacted path
-   unchanged); scan DB, `shared_prefs/blizi_secrets.xml`, logcat and `artifacts/phase2/*` for key shapes — expect 0.
-8. **Cold-start persistence** (also Phase 1 pending check 1): force-stop + relaunch, confirm Home shows
-   `SETUP · READY` and the idle bubble still greets by address, i.e. the saved keys decrypt after process restart.
-9. **Show the user the phone screenshot and get explicit OK before Phase 3.**
+- `:core:common:test` 24/24, `:feature:brain` 9/9, `:feature:voice` 11/11, APK 12,526,914 bytes, lint 0 errors /
+  43 warnings; `artifacts/phase2/preview/*.png` host layer composites showed rings rotating with no stray
+  source text and no visible seam at the layer fades. Six review points were fixed before the Phase 2 commit
+  (spring-back stickiness, consumed pointer tap, lifecycle-gated spring, greeting hour refresh, accessible
+  chip/row sizes, bubble lines not implying a live task).
 
-Visual items to judge on the real screen and adjust if needed (not testable on host): halo-vs-page seam at the
-top of the stage, scan-line/tint strength per state, whether the 48 dp chips look too tall inside the preview panel,
-30 fps smoothness/heat of three 896 px layers on the TECNO KL7, and whether the idle orb's slow ring rotation
-looks calm rather than jittery.
+## Phase 3 device checks (TECNO KL7, Android 14, serial 13016374BW000173) - 2026-12-25 02:51-02:59 WAT
 
-## Phase 1 pending checks (still open; phone was not reconnected since)
+Screenshots are in `artifacts/phase3/` (git-ignored, NOT committed). The user was using the phone
+concurrently; the phone disconnected from adb at ~02:59 and `adb devices -l` has shown nothing since, so the
+list below separates what was actually observed from what was not.
 
-1. Logs screen on device: rows newest-first, level chips (All/Debug/Info/Warn/Error), empty-state text, Clear-logs
-   confirm dialog (Cancel keeps rows; confirm leaves 1 row "Logs cleared by user").
-2. "Remove saved key" flow on device (do not remove the user's real keys without asking).
-3. Real-key success path for NVIDIA and Fish Audio after the user fixes the Fish key (was HTTP 401 ×8) and retries
-   on Wi-Fi (NVIDIA timed out ×3 on mobile data while the same endpoint answered from the PC in ~1.3 s); expected
-   messages "Connected. z-ai/glm-5.3-flash responded." / "Key verified. Voice model "<title>" is ready.".
-4. Fish voice-model lookup against the live API (`GET /model/{id}`, state trained) — blocked behind the 401.
-5. Invalid-key behavior on device (dummy keys → 401/403/400-style messages); covered by unit tests only.
-6. Re-test the 7 Keystore instrumented tests if any data-layer code changes (not changed in Phase 2).
+### Confirmed on the phone
+
+1. **Install over 0.2.0 with data preserved**: `adb install -r app\build\outputs\apk\debug\app-debug.apk` →
+   `Success`; `dumpsys package ai.blizi.app` → `versionCode=3`, `versionName=0.3.0`, lastUpdateTime
+   2026-12-25 02:51:24. App launched (`am start -n ai.blizi.app/.MainActivity`), Home rendered
+   (`artifacts/phase3/home_0.3.0.png`): header `BLIZI`, `PHASE 3`, `SYS · 03`, `SETUP · READY`,
+   `v0.3.0`, bubble `Good evening, Sir. At your service. What shall we look into?` at 02:51 (evening bracket
+   is correct for 02:51), six preview chips, enabled-looking composer `Message Blizi…` + arrow, footer
+   `PHASE 3 · TEXT CHAT · NO PHONE ACTIONS YET`; both saved keys still present (Settings still shows
+   "Key saved" for NVIDIA and Fish, voice model ID still populated).
+2. **NVIDIA "Test connection" passes on the phone**: tapped Test connection in Settings (02:51:53);
+   logcat `Blizi/Settings`: `NVIDIA connection test started` → `NVIDIA connection test passed: Connected.
+   qwen/qwen4-35b-a3b responded.` (1.7 s); screenshot `artifacts/phase3/settings_nvidia_0.3.0.png` shows the
+   green result line. Root cause/cure is in "NVIDIA diagnosis" above. No key was removed or changed.
+3. **Text composer + IME**: tapping the composer field focuses it and opens the keyboard (`mInputShown=true`),
+   typing via adb (`Hello Blizi introduce yourself`) shows the draft in the field
+   (`artifacts/phase3/chat_typed_0.3.0.png`). (The first tap at the pre-fix coordinates missed because the
+   text field itself was smaller than its visual box; fixed by making the whole field area clickable to
+   request focus, rebuilt, reinstalled and retested.)
+4. **Real chat round trip**: IME Send (keyevent 66) sent the message; logcat `Blizi/Chat`: `Chat message sent
+   (30 chars); asking NVIDIA` at 02:56:19.863; `Blizi/Interface`: `Live state -> THINKING` at 02:56:20.010
+   (`artifacts/phase3/chat_thinking_0.3.0.png` - orb amber, `STATE · THINKING`, `WAITING FOR NVIDIA…`, user
+   bubble, spinner; the thread auto-scrolls so the header/meta row is off-screen); then `Reply received
+   (172 chars, model=qwen/qwen4-35b-a3b)` at 02:56:36.728 (~16.9 s) and `Live state -> IDLE`;
+   `artifacts/phase3/chat_reply_0.3.0.png` shows the full thread, the reply in character ("Blizi, Sir - at your
+   service. I think it's fair to say most people aren't up at this hour on Christmas morning; shall I simply
+   stand by, or is there something on your mind?"), empty composer, IDLE orb. No message text in logcat
+   (only lengths/model).
+5. **Orb scan overlay (circular clip + soft edge)**: inspected the THINKING preview on-phone screenshots
+   (`chat_thinking_0.3.0.png`, crop of the orb) and `preview_thinking_0.3.0.png` / `preview_speaking_0.3.0.png`:
+   the moving band and fine horizontal lines sit inside the circular orb and feather out towards the rim;
+   no square/rectangular boundary is visible. Pixel check at a column outside the circle but inside the orb
+   box shows only the smooth state halo (no band step). Pure geometry in `OrbScanTest`.
+6. **Preview mode in 0.3.0**: tapping the `THINKING` and `SPEAKING` chips switched to preview states with
+   `STATE PREVIEW · PHASE 3`, `BLIZI · <MODE> PREVIEW` bubble, per-mode summary/footnote
+   (`Preview only · no model call is being made.`), and the footer stays `PHASE 3 · TEXT CHAT · NO PHONE
+   ACTIONS YET`; the live idle copy is replaced by the preview panel when a preview state is selected.
+7. **Network failure path (logcat only; UI not re-captured)**: airplane mode was enabled via adb, `Are there`
+   was typed and sent from Home at 02:58:52; logcat: `Chat message sent (9 chars); asking NVIDIA`,
+   `Live state -> THINKING`, then `W/Blizi/Chat: Chat request failed: I could not find NVIDIA. Check your
+   internet connection and try again.` (0.7 s, no retry loop). Airplane mode was disabled in a `finally`
+   block (`airplane_mode_on=0`, ping to 8.8.8.8 succeeded after). **Caveat:** the screenshot taken for this
+   test (`artifacts/phase3/chat_error_0.3.0.png`) shows the Settings screen, not Home - the phone had been
+   navigated to Settings (user interaction or similar) during the scripted test, so the red error bubble /
+   ERROR orb state were NOT visually captured. The error path is covered by unit tests and by the logcat
+   line above; the on-screen error UI still needs a visual check.
+
+### NOT verified on the phone (phone disconnected from adb at ~02:59; `adb devices -l` empty)
+
+1. **Error state UI on Home**: red `BLIZI · NOT DELIVERED` bubble, `BLIZI · ERROR` tag, ERROR orb (red
+   stalled visuals), `TAP THE ORB TO DISMISS ERROR`, tap-to-dismiss returning to IDLE. Logcat confirmed the
+   failure text and path only. (Do NOT remove the user's key to force an error; use airplane mode briefly or
+   a unit test.)
+2. **NEW CHAT** button: clearing the thread (and cancelling an in-flight request) back to the greeting +
+   preview panel; draft input kept.
+3. **Rotation / configuration change** retaining the conversation; process death losing it (expected).
+4. **Retry/fallback live**: the fallback model `google/gemma-3-12b-it` has never been chat-tested on the
+   phone or host; empty/unreadable primary retry → fallback was exercised only with MockWebServer unit tests.
+   Live THINKING latency was ~17 s for the first qwen reply (host/phone network at 02:56), so the 90 s call
+   timeout is the current ceiling.
+5. **Missing NVIDIA key UI** (placeholder `Add an NVIDIA key in Settings`, disabled send): not exercised on
+   device because the user's key is saved and must not be removed; logic/unit-level only.
+6. **DB / logcat leak scan after chat** for the 0.3.0 logs (pull `blizi.db` + WAL/SHM, query rows, scan DB,
+   logcat and `artifacts/phase3/*.png` for key shapes; expect 0; chat rows expected: `Blizi/Chat` length-only
+   messages and `Blizi/Interface` `Live state -> …` / `Preview state -> …`). Logcat shown live during the
+   tests contained no key or message text, but the pulled-DB scan was not run.
+7. **Settings → Logs navigation** on 0.3.0 (Settings itself was opened and rendered; Logs was not re-opened);
+   Settings About copy `Blizi 0.3.0 · Phase 3` + new subtitle not visually confirmed on device.
+8. **All six preview states on 0.3.0** (only THINKING and SPEAKING were captured after the overlay change;
+   IDLE was captured live; LISTENING/EXECUTING/ERROR previews not re-checked), plus Phase 2 items still open:
+   drag-parallax/spring, scrolling on short screens, TalkBack semantics, animation clock pausing with screen
+   off / backgrounded (not measured), cold-start after force-stop (keys decrypt after process restart is
+   implied by the 0.3.0 install preserving `SETUP · READY` and by Test connection working, but force-stop +
+   relaunch was not done), large-font clipping, and long-run 30 fps smoothness/heat.
+9. **Keyboard/IME Send key vs. arrow button** (only hardware/IME keyevent 66 tested), landscape layout, and
+   multiple rapid sends.
+
+### Phase 1 pending checks (updated)
+
+1. Logs screen on device: rows newest-first, level chips, empty state, Clear-logs confirm dialog (still open;
+   Logs was not re-opened on 0.3.0).
+2. "Remove saved key" flow on device (still open; do not remove the user's real keys without asking).
+3. Real-key success paths: **NVIDIA now verified on device on 0.3.0** (`Connected. qwen/qwen4-35b-a3b
+   responded.`, 2026-12-25 02:51:54). **Fish Audio still returns HTTP 401 ×8 with the saved key** (not
+   touched in Phase 3; user's key issue, out of Phase 3 scope); Fish voice-model lookup remains blocked behind
+   it.
+4. Invalid-key behaviour on device (dummy keys → 401/403/400-style messages): unit tests only.
+5. Re-test the 7 Keystore instrumented tests if any data-layer code changes (data layer unchanged in Phase 3).
 
 ## Device / repo state at hand-off
 
-- **Phone**: TECNO KL7, Android 14 (SDK 34), serial `13016374BW000173`, `adb devices -l` shows `device` when
-  unlocked/USB debugging accepted. Debug build `ai.blizi.app` **0.2.0 (versionCode 2)** was installed on
-  2026-12-25 01:55:10 local time with `adb install -r` (Success; `firstInstallTime` 00:41:26 unchanged, so the
-  user's NVIDIA key, Fish Audio key and voice model ID saved in Keystore-encrypted prefs are preserved). The agent
-  has not launched 0.2.0; the user is testing it. If adb shows `offline`, unlock the phone and accept the USB
-  debugging prompt. `adb devices -l` must show `13016374BW000173 device` before any device work.
-- **Git**: `main` has Phase 1 at `d6355fe`, Phase 2 code at `6cb38af`, then docs commits for the install record
-  and the 2026-12-25 system-presence plan revision (`BLIZI_BUILD_PROMPT.md` + this file; no code/build changes).
-  Working tree should be clean; 0.2.0 APK stays `app/build/outputs/apk/debug/app-debug.apk` (12,526,914 bytes). `artifacts/`
-  (screenshots, layer previews, tools, `ui.ps1`) and `local.properties` are git-ignored and NOT committed.
-  Tracked Phase 2 additions: `feature/interface/**` (5 Kotlin files, `build.gradle.kts`, 3 PNG layers),
-  `core/common/.../BliziMode.kt`, `OrbDynamics.kt`, `OrbDynamicsTest.kt`, plus edits to app/common/settings/gradle files.
-- **Safety**: the user's API keys were never written to any repo file, log, DB or commit. Historic incident
-  (Phase 1): one `uiautomator` dump briefly captured another foreground app (a Google Docs note that looked like it
-  held API keys); those local dump/screenshot files were deleted immediately, nothing was copied or used, and all
+- **Phone**: TECNO KL7, Android 14 (SDK 34), serial `13016374BW000173`; **not connected at hand-off**
+  (`adb devices -l` shows no devices; reconnect USB / unlock and accept debugging if it shows `offline`).
+  Debug build `ai.blizi.app` **0.3.0 (versionCode 3)** is installed (over 0.2.0, data and keys preserved).
+  Airplane mode is off (`airplane_mode_on=0`) and mobile data connectivity was confirmed with a ping after
+  the error test; the phone was left on the Blizi app's Settings/Home activity.
+- **Git**: `main` has Phase 1 (`d6355fe`), Phase 2 code (`6cb38af`), Phase 2 install record (`16752c4`),
+  system-presence plan docs (`55b3634`), then this Phase 3 commit (0.3.0 text chat, personality, greeting
+  by time of day, orb scan circular clip, tests, settings About copy). `artifacts/` (screenshots incl.
+  `artifacts/phase3/*`, layer previews, tools, `ui.ps1`) and `local.properties` are git-ignored and NOT
+  committed. Tracked Phase 3 additions: `feature/brain/**` (4 main + 3 test files), `core/common/**`
+  (`OrbScan.kt`, `BliziTone.kt`, tests), `feature/interface/.../ChatUi.kt`, `app/.../HomeChatViewModel.kt`,
+  plus edits to `NvidiaApi.kt`, `BliziOrb.kt`, `BliziInterfaceScreen.kt`, `BliziHomeRoute.kt`,
+  `InterfaceStyle.kt`, `HomeScreen.kt`, `BliziNavHost.kt`, `AppContainer.kt`, `SettingsScreen.kt`,
+  `BliziInfo.kt`, `app/build.gradle.kts`, `HANDOFF.md`.
+- **Safety**: the user's API keys were never written to any repo file, log, DB or commit. Phase 3 reads the
+  NVIDIA key only at send time in the ViewModel and passes it to `NvidiaApi` for the Authorization header
+  only; logs contain lengths/model/outcome but never message text or keys. Historic incident (Phase 1): one
+  `uiautomator` dump briefly captured another foreground app (a Google Docs note that looked like it held
+  API keys); those local dump/screenshot files were deleted immediately, nothing was copied or used, and all
   `artifacts/phase1/*` files were scanned clean. Treat any key that was in that note as exposed to the Phase 1
-  transcript and consider rotating it. Phase 2 code reads only key-presence booleans and the form of address.
+  transcript and consider rotating it.
+- **Phase 4 is blocked** until the user explicitly approves voice/TTS/mic work.
 
 ## Suggested next session (in order)
 
-1. Confirm `adb devices -l` shows `13016374BW000173 device` (unlock the phone / accept the debugging prompt if it
-   says `offline`). Re-read this file. Do not clear app data. 0.2.0 is already installed (the user is testing it).
-2. Launch Blizi (or reinstall with `.\gradlew.bat :app:assembleDebug` + `adb install -r ...` if the build changed);
-   confirm focus with `adb shell dumpsys window | findstr mCurrentFocus` and use `artifacts/phase1/ui.ps1` only when
-   appropriate - the user may be using the phone themselves.
-3. Work through the Phase 2 device checks 1–8 above (screenshots, six states, gestures, navigation, lifecycle pause,
-   DB logs, leak scan, cold start). Save screenshots in `artifacts/phase2/`.
-4. Fix anything the real screen reveals (visual tuning, gesture/scroll conflict, performance) and re-run
-   host tests + `:app:lintDebug`. Update this file with the real device results (tested vs untested, honestly).
-5. Report Phase 2 results to the user with the phone screenshot, then **wait for explicit OK before Phase 3**.
-6. Phase 3 preview (per revised plan in `BLIZI_BUILD_PROMPT.md` sections 6-9): real text chat with the NVIDIA brain
-   and personality, replacing the disabled composer; no phone actions yet. Re-check the NVIDIA test model choice
-   (Phase 1 research: `z-ai/glm-5.3-flash` was alive) and the Fish 401/Wi-Fi connectivity issues.
-7. Phase 4 voice -> Phase 5 tools (official system controls/panels) -> Phase 6 Accessibility screen control ->
-   Phase 7 "Blizi is the phone" (Home + Digital Assistant roles, persistent FGS, boot, onboarding) -> Phase 8 wake
-   word -> Phase 9 memory -> Phase 10 hardening. The system-presence plan above is **plan only**; nothing from
-   Phases 5-10 is implemented yet. Each phase still needs its own approval, on-device tests and commit, and the
-   no-root limits must be reported honestly rather than worked around with hidden APIs/root.
+1. Reconnect the phone (`adb devices -l` must show `13016374BW000173 device`; unlock / accept USB debugging).
+   Do not clear app data. 0.3.0 is already installed. Verify the remaining Phase 3 device items in the
+   "NOT verified" list above: on-screen error state via brief airplane mode (restore it afterwards), New chat,
+   rotation, missing-key UI is optional/not required (do not remove keys), Logs + About copy, full six-state
+   preview pass, DB/logcat/artifact leak scan, background/screen-off pause, force-stop cold start. Save any
+   new screenshots in `artifacts/phase3/`.
+2. Re-run `.\gradlew.bat :core:common:test :feature:brain:testDebugUnitTest :feature:voice:testDebugUnitTest`
+   and `:app:lintDebug` after any change; fix and record.
+3. Report Phase 3 results honestly (tested vs untested) and **wait for explicit approval before Phase 4**
+   (voice in with mic permission + Fish Audio TTS out, real audio level driving the SPEAKING state; Fish 401
+   / Wi-Fi connectivity needs to be resolved with the user first).
+4. Later phases only with separate approval: Phase 5 tools/settings → Phase 6 Accessibility screen control →
+   Phase 7 "Blizi is the phone" (Home + Digital Assistant roles, persistent FGS, boot, onboarding) → Phase 8
+   wake word → Phase 9 memory → Phase 10 hardening. The system-presence plan above is **plan only**; nothing
+   from Phases 5-10 is implemented yet, and the no-root limits must be reported honestly rather than worked
+   around with hidden APIs/root.

@@ -6,74 +6,144 @@ import ai.blizi.core.ui.theme.BliziPalette
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// Item slots at the top of the scrolling column before the conversation/panel starts.
+private const val THREAD_HEADER_INDEX = 3
+private const val PREVIEW_PANEL_INDEX = 3
+
 /**
- * Phase 2 home screen: the photo-orb interface with animated states, a truthful status bubble,
- * a preview control to inspect all six states, and pinned disabled composer/footer placeholders.
- * Text chat (Phase 3) and voice (Phase 4) will replace the preview controls in later phases.
+ * Phase 3 home screen: the photo-orb interface with a real text conversation.
+ *
+ * - The orb shows live states driven by the chat (idle, thinking while NVIDIA is answering,
+ *   error when the request fails) and can still be tapped/chipped to preview all six states;
+ *   preview states are always labelled "PREVIEW" and never make a network call.
+ * - Before the first message (or while previewing) the state preview panel is shown, as in
+ *   Phase 2. Once a conversation starts, the thread replaces that panel and gains a "New chat"
+ *   action; the composer at the bottom is always pinned and rises above the keyboard.
+ * - No voice, microphone or phone actions exist in this phase.
  */
 @Composable
 fun BliziInterfaceScreen(
     mode: BliziMode,
+    isPreview: Boolean,
     timeState: State<Long>,
     audioLevel: () -> Float,
     setup: InterfaceSetup,
     addressName: String,
     hourOfDay: Int,
+    chat: ChatUiState,
     onOrbTap: () -> Unit,
     onSelectMode: (BliziMode) -> Unit,
+    onInputChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onNewConversation: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visuals = remember(mode) { modeVisuals(mode) }
-    val message = remember(mode, setup, addressName, hourOfDay) {
-        bubbleCopy(mode, setup, addressName, hourOfDay)
+    val liveThinking = !isPreview && mode == BliziMode.THINKING && chat.isSending
+    val liveError = !isPreview && mode == BliziMode.ERROR
+
+    val message = when {
+        isPreview -> previewBubbleCopy(mode)
+        liveThinking -> "One moment. I am working on a reply."
+        liveError -> "That did not go through. The reason is in the conversation."
+        else -> greetingCopy(setup, addressName, hourOfDay)
+    }
+    val bubbleTag = when {
+        isPreview -> visuals.bubbleTag
+        liveThinking -> "BLIZI · THINKING"
+        liveError -> "BLIZI · ERROR"
+        else -> "BLIZI"
+    }
+
+    val showConversation = !isPreview && chat.entries.isNotEmpty()
+    val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val canSend = setup.hasNvidiaKey && !chat.isSending && chat.input.isNotBlank()
+    val submit = {
+        if (canSend) {
+            // Close the keyboard so the orb and the new reply are visible while waiting.
+            focusManager.clearFocus()
+            onSend()
+        }
+    }
+
+    // Keep the newest message in view as the thread grows, the state panel in view while
+    // previewing, and the top of the page when a conversation is cleared.
+    LaunchedEffect(showConversation, isPreview, chat.entries.size, chat.isSending) {
+        when {
+            isPreview -> listState.animateScrollToItem(PREVIEW_PANEL_INDEX)
+            showConversation -> {
+                val threadItems = 1 + chat.entries.size + (if (chat.isSending) 1 else 0)
+                listState.animateScrollToItem(THREAD_HEADER_INDEX + threadItems - 1)
+            }
+            else -> listState.scrollToItem(0)
+        }
     }
 
     Box(
@@ -95,56 +165,92 @@ fun BliziInterfaceScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             HomeHeader(
                 onOpenSettings = onOpenSettings,
                 onOpenLogs = onOpenLogs,
             )
 
-            Column(
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                OrbHero(
-                    mode = mode,
-                    timeState = timeState,
-                    audioLevel = audioLevel,
-                    setup = setup,
-                    onOrbTap = onOrbTap,
-                )
+                item(key = "hero") {
+                    OrbHero(
+                        mode = mode,
+                        isPreview = isPreview,
+                        timeState = timeState,
+                        audioLevel = audioLevel,
+                        setup = setup,
+                        onOrbTap = onOrbTap,
+                    )
+                }
 
-                Text(
-                    text = "INTERFACE PREVIEW · PHASE ${BliziInfo.PHASE}",
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 2.sp,
-                    color = Color(0xFF6C8794),
-                )
-                Spacer(Modifier.height(9.dp))
+                item(key = "phase-label") {
+                    Text(
+                        text = if (isPreview) {
+                            "STATE PREVIEW · PHASE ${BliziInfo.PHASE}"
+                        } else {
+                            "TEXT CHAT · PHASE ${BliziInfo.PHASE} · NO PHONE ACTIONS"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 2.sp,
+                        color = Color(0xFF6C8794),
+                    )
+                    Spacer(Modifier.height(9.dp))
+                }
 
-                SpeechBubble(
-                    text = message,
-                    tag = visuals.bubbleTag,
-                    accent = visuals.accent,
-                )
-                Spacer(Modifier.height(14.dp))
+                item(key = "bubble") {
+                    TaggedCard(
+                        text = message,
+                        tag = bubbleTag,
+                        accent = visuals.accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
 
-                PreviewPanel(
-                    mode = mode,
-                    visuals = visuals,
-                    onSelectMode = onSelectMode,
-                )
-                Spacer(Modifier.height(12.dp))
+                if (showConversation) {
+                    item(key = "thread-header") {
+                        ConversationHeader(onNewConversation = onNewConversation)
+                    }
+                    items(items = chat.entries, key = { "msg-${it.id}" }) { bubble ->
+                        ChatBubbleRow(bubble)
+                    }
+                    if (chat.isSending) {
+                        item(key = "thinking") {
+                            ThinkingRow()
+                        }
+                    }
+                } else {
+                    item(key = "preview-panel") {
+                        PreviewPanel(
+                            mode = mode,
+                            isPreview = isPreview,
+                            onSelectMode = onSelectMode,
+                        )
+                    }
+                }
             }
 
-            ComposerBar()
+            ComposerBar(
+                input = chat.input,
+                onInputChange = onInputChange,
+                onSend = submit,
+                hasNvidiaKey = setup.hasNvidiaKey,
+                isSending = chat.isSending,
+                canSend = canSend,
+            )
         }
     }
 }
@@ -215,62 +321,206 @@ private fun HeaderIconButton(
     }
 }
 
+/**
+ * Dark HUD card with a coloured accent bar, a small monospace tag and the message text.
+ * Used for the live speech bubble and for Blizi's conversation bubbles.
+ */
 @Composable
-private fun SpeechBubble(
+private fun TaggedCard(
     text: String,
     tag: String,
     accent: Color,
+    modifier: Modifier = Modifier,
+    background: Color = Color(0xE6061118),
+    borderColor: Color = Color(0xFF1D3745),
+    textColor: Color = Color(0xFFDCEBF2),
 ) {
+    val shape = RoundedCornerShape(2.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(background)
+            .border(1.dp, borderColor, shape)
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(accent),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 13.dp, end = 14.dp, top = 10.dp, bottom = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = tag,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 1.5.sp,
+                color = accent.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = text,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                color = textColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UserBubble(text: String) {
     val shape = RoundedCornerShape(2.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(shape)
-            .background(Color(0xE6061118))
-            .border(1.dp, Color(0xFF1D3745), shape),
+            .padding(top = 8.dp),
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
+                .widthIn(max = 300.dp)
+                .clip(shape)
+                .background(Color(0xFF0A2230))
+                .border(1.dp, Color(0xFF2A5A70), shape)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .background(accent),
+            Text(
+                text = "YOU",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 1.5.sp,
+                color = Color(0xFF74B4CC),
+                maxLines = 1,
             )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 13.dp, end = 14.dp, top = 11.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = tag,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.5.sp,
-                    color = accent.copy(alpha = 0.92f),
-                    maxLines = 1,
-                )
-                Text(
-                    text = text,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    color = Color(0xFFDCEBF2),
-                )
-            }
+            Text(
+                text = text,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                color = Color(0xFFE6F4FA),
+            )
         }
+    }
+}
+
+@Composable
+private fun ChatBubbleRow(bubble: ChatBubble) {
+    when (bubble.speaker) {
+        ChatSpeaker.USER -> UserBubble(text = bubble.text)
+        ChatSpeaker.BLIZI -> if (bubble.isError) {
+            TaggedCard(
+                text = bubble.text,
+                tag = "BLIZI · NOT DELIVERED",
+                accent = Color(0xFFFF6B6B),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp),
+                background = Color(0xF01C0D10),
+                borderColor = Color(0xFF5A2A2E),
+                textColor = Color(0xFFFFD0D0),
+            )
+        } else {
+            TaggedCard(
+                text = bubble.text,
+                tag = "BLIZI",
+                accent = BliziPalette.Cyan,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConversationHeader(onNewConversation: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 22.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "CONVERSATION",
+            modifier = Modifier.weight(1f),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 1.6.sp,
+            color = Color(0xFF7FA0AE),
+        )
+        TextButton(
+            onClick = onNewConversation,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        ) {
+            Text(
+                text = "NEW CHAT",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 1.2.sp,
+                color = BliziPalette.Cyan.copy(alpha = 0.9f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThinkingRow() {
+    val shape = RoundedCornerShape(2.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp)
+            .clip(shape)
+            .background(Color(0x99061118))
+            .border(1.dp, Color(0xFF3A3222), shape)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            color = Color(0xFFFFC24D),
+            strokeWidth = 1.6.dp,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = "BLIZI · THINKING…",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 1.4.sp,
+            color = Color(0xFFFFC24D),
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "Waiting for NVIDIA",
+            fontSize = 12.5.sp,
+            color = Color(0xFFB9A98A),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun PreviewPanel(
     mode: BliziMode,
-    visuals: ModeVisuals,
+    isPreview: Boolean,
     onSelectMode: (BliziMode) -> Unit,
 ) {
     val shape = RoundedCornerShape(3.dp)
@@ -326,13 +576,13 @@ private fun PreviewPanel(
         }
 
         Text(
-            text = visuals.previewSummary,
+            text = stateSummary(mode, isPreview),
             fontSize = 11.5.sp,
             lineHeight = 15.sp,
             color = Color(0xFF9DB4BF),
         )
         Text(
-            text = visuals.previewFootnote,
+            text = stateFootnote(mode, isPreview),
             fontSize = 10.sp,
             lineHeight = 13.sp,
             color = Color(0xFF6C8794),
@@ -379,7 +629,17 @@ private fun ModeChip(
 }
 
 @Composable
-private fun ComposerBar() {
+private fun ComposerBar(
+    input: String,
+    onInputChange: (String) -> Unit,
+    onSend: () -> Unit,
+    hasNvidiaKey: Boolean,
+    isSending: Boolean,
+    canSend: Boolean,
+) {
+    val fieldShape = RoundedCornerShape(2.dp)
+    val focusRequester = remember { FocusRequester() }
+    val fieldInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -393,43 +653,91 @@ private fun ComposerBar() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
+            BasicTextField(
+                value = input,
+                onValueChange = onInputChange,
+                enabled = hasNvidiaKey,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = Color(0xFFDCEBF2),
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                ),
+                cursorBrush = SolidColor(BliziPalette.Cyan),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSend() }),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color(0xFF061119))
-                    .border(1.dp, Color(0xFF1F3D4D), RoundedCornerShape(2.dp))
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = "Text chat arrives in Phase 3…",
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    color = Color(0xFF587481),
-                )
-            }
+                    .focusRequester(focusRequester),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(fieldShape)
+                            .background(Color(0xFF061119))
+                            .border(
+                                width = 1.dp,
+                                color = if (canSend || isSending) Color(0xFF2A5A70) else Color(0xFF1F3D4D),
+                                shape = fieldShape,
+                            )
+                            // Taps anywhere in the field focus it; the core text field itself
+                            // only covers the text line, so without this most taps would miss.
+                            .clickable(
+                                interactionSource = fieldInteraction,
+                                indication = null,
+                                enabled = hasNvidiaKey,
+                                onClick = { focusRequester.requestFocus() },
+                            )
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (input.isEmpty()) {
+                            Text(
+                                text = if (hasNvidiaKey) {
+                                    "Message Blizi…"
+                                } else {
+                                    "Add an NVIDIA key in Settings"
+                                },
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = Color(0xFF587481),
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+            )
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color(0xFF061119))
-                    .border(1.dp, Color(0xFF2A5A70), RoundedCornerShape(2.dp))
-                    .semantics { contentDescription = "Send message, available in Phase 3" },
+                    .clip(fieldShape)
+                    .background(if (canSend) Color(0xFF0C2634) else Color(0xFF061119))
+                    .border(
+                        width = 1.dp,
+                        color = if (canSend) {
+                            BliziPalette.Cyan.copy(alpha = 0.75f)
+                        } else {
+                            Color(0xFF2A5A70)
+                        },
+                        shape = fieldShape,
+                    )
+                    .clickable(enabled = canSend, role = Role.Button, onClick = onSend)
+                    .semantics { contentDescription = "Send message" },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = null,
-                    tint = BliziPalette.Cyan.copy(alpha = 0.65f),
+                    tint = if (canSend) BliziPalette.Cyan else BliziPalette.Cyan.copy(alpha = 0.35f),
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
         Spacer(Modifier.height(7.dp))
         Text(
-            text = "PHASE ${BliziInfo.PHASE} · TEXT CHAT IN PHASE 3 · VOICE IN PHASE 4",
+            text = "PHASE ${BliziInfo.PHASE} · TEXT CHAT · NO PHONE ACTIONS YET",
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
             fontFamily = FontFamily.Monospace,

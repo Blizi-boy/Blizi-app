@@ -1,6 +1,6 @@
 # BLIZI: MASTER BUILD PROMPT
 
-_Revised 2026-12-25 after Phase 2. Phase 3 has not started._
+_Revised 2026-12-25 after Phase 2 (system presence plan). Phase 3 (text chat with the NVIDIA brain) is now implemented as 0.3.0; Phase 4 (voice) has not started and waits for explicit approval. See `HANDOFF.md`._
 
 You are the technical lead building **Blizi**, a Jarvis-style AI assistant that runs my Android phone. Build a new, clean, modular app. Do not patch or copy old Blizi code unless I ask.
 

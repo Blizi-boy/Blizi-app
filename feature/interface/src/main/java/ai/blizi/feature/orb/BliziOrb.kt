@@ -3,6 +3,7 @@ package ai.blizi.feature.orb
 import ai.blizi.core.common.BliziInfo
 import ai.blizi.core.common.BliziMode
 import ai.blizi.core.common.OrbDynamics
+import ai.blizi.core.common.OrbScan
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -41,14 +42,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,6 +95,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun OrbHero(
     mode: BliziMode,
+    isPreview: Boolean,
     timeState: State<Long>,
     audioLevel: () -> Float,
     setup: InterfaceSetup,
@@ -96,6 +103,12 @@ fun OrbHero(
     modifier: Modifier = Modifier,
 ) {
     val visuals = remember(mode) { modeVisuals(mode) }
+    val prompt = when {
+        isPreview -> "TAP THE ORB TO CYCLE PREVIEW"
+        mode == BliziMode.THINKING -> "WAITING FOR NVIDIA…"
+        mode == BliziMode.ERROR -> "TAP THE ORB TO DISMISS ERROR"
+        else -> "TAP THE ORB TO CYCLE PREVIEW"
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentAudioLevel by rememberUpdatedState(audioLevel)
     val smoothedLevel = remember { mutableFloatStateOf(0f) }
@@ -236,6 +249,7 @@ fun OrbHero(
                 ) {
                     OrbWithGestures(
                         mode = mode,
+                        isPreview = isPreview,
                         orbSize = orbSize,
                         timeState = timeState,
                         smoothedLevel = smoothedLevel,
@@ -263,7 +277,7 @@ fun OrbHero(
                 Spacer(Modifier.height(6.dp))
 
                 Text(
-                    text = "TAP THE ORB TO CYCLE PREVIEW",
+                    text = prompt,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(promptHeight),
@@ -304,6 +318,7 @@ private fun MetaLabel(
 @Composable
 private fun OrbWithGestures(
     mode: BliziMode,
+    isPreview: Boolean,
     orbSize: androidx.compose.ui.unit.Dp,
     timeState: State<Long>,
     smoothedLevel: FloatState,
@@ -321,9 +336,14 @@ private fun OrbWithGestures(
     val currentTap = rememberUpdatedState(onTap)
     val currentMode = rememberUpdatedState(mode)
     val settleJob = remember { mutableStateOf<Job?>(null) }
-    val description = remember(mode) {
-        "Blizi orb, ${mode.label} preview. Tap to cycle preview states."
+    val description = remember(mode, isPreview) {
+        if (isPreview) {
+            "Blizi orb, ${mode.label} preview. Tap to cycle preview states."
+        } else {
+            "Blizi orb, ${mode.label}."
+        }
     }
+    val tapLabel = if (!isPreview && mode == BliziMode.ERROR) "Dismiss error" else "Cycle preview states"
     val density = LocalDensity.current
     val maxDragPx = with(density) { 10.dp.toPx() }
 
@@ -356,7 +376,7 @@ private fun OrbWithGestures(
             .semantics {
                 contentDescription = description
                 role = Role.Button
-                onClick(label = "Cycle preview state") {
+                onClick(label = tapLabel) {
                     currentTap.value()
                     true
                 }
@@ -540,35 +560,58 @@ private fun DrawScope.drawOrbOverlay(
         )
     }
 
-    // Fine horizontal scan lines across the orb.
-    val half = s * 0.5f
-    val lineColor = accent.copy(alpha = 0.035f)
-    val step = 4.dp.toPx()
-    var y = c.y - half + step
-    while (y < c.y + half) {
-        drawLine(lineColor, Offset(c.x - half, y), Offset(c.x + half, y), strokeWidth = 1f)
-        y += step
-    }
+    // Fine horizontal scan lines and the moving scan band live on a dedicated layer that is
+    // clipped to the orb's circle and faded softly at the rim. Nothing is painted in the
+    // square corners of the orb box, so the scan effect always follows the circular orb.
+    val scanRadius = OrbScan.radius(s)
+    val scanDisc = Rect(c.x - scanRadius, c.y - scanRadius, c.x + scanRadius, c.y + scanRadius)
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(scanDisc, Paint())
+        clipPath(Path().apply { addOval(scanDisc) }) {
+            // Fine horizontal scan lines across the orb disc.
+            val lineColor = accent.copy(alpha = 0.04f)
+            val step = 4.dp.toPx()
+            var y = c.y - scanRadius + step
+            while (y < c.y + scanRadius) {
+                drawLine(lineColor, Offset(c.x - scanRadius, y), Offset(c.x + scanRadius, y), strokeWidth = 1f)
+                y += step
+            }
 
-    // A single soft scan band moving down the orb box; speed differs by state.
-    val scanPos = OrbDynamics.scanPosition(mode, seconds)
-    val bandHeight = s * 0.16f
-    val bandCenter = -bandHeight + (s + bandHeight * 2f) * scanPos
-    val scanAlpha = OrbDynamics.scanAlpha(mode)
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                accent.copy(alpha = scanAlpha * 0.5f),
-                accent.copy(alpha = scanAlpha),
-                Color.Transparent,
+            // A single soft scan band moving down the orb; speed differs by state.
+            val scanPos = OrbDynamics.scanPosition(mode, seconds)
+            val bandHeight = OrbScan.bandHeight(s)
+            val bandCenter = -bandHeight + (s + bandHeight * 2f) * scanPos
+            val scanAlpha = OrbDynamics.scanAlpha(mode)
+            val bandTop = bandCenter - bandHeight / 2f
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accent.copy(alpha = scanAlpha * 0.5f),
+                        accent.copy(alpha = scanAlpha),
+                        Color.Transparent,
+                    ),
+                    startY = bandTop,
+                    endY = bandTop + bandHeight,
+                ),
+                topLeft = Offset(c.x - scanRadius, bandTop),
+                size = Size(scanRadius * 2f, bandHeight),
+            )
+        }
+        // Radial mask: keep the centre untouched, fade to transparent toward the rim. Using
+        // DstIn on the layer softens both the scan lines and the band edges into the circle.
+        drawCircle(
+            brush = Brush.radialGradient(
+                *ScanEdgeMaskStops,
+                center = c,
+                radius = scanRadius,
             ),
-            startY = bandCenter - bandHeight / 2f,
-            endY = bandCenter + bandHeight / 2f,
-        ),
-        topLeft = Offset(0f, bandCenter - bandHeight / 2f),
-        size = Size(size.width, bandHeight),
-    )
+            radius = scanRadius,
+            center = c,
+            blendMode = BlendMode.DstIn,
+        )
+        canvas.restore()
+    }
 
     when (mode) {
         BliziMode.IDLE -> Unit
@@ -674,6 +717,17 @@ private fun DrawScope.drawOrbOverlay(
         }
     }
 }
+
+/** Radial DstIn mask stops for the scan layer: opaque in the middle, smooth fade to the rim. */
+private val ScanEdgeMaskStops: Array<Pair<Float, Color>> = buildList {
+    add(0f to Color.Black)
+    add(OrbScan.EDGE_SOLID_FRACTION to Color.Black)
+    for (i in 1..OrbScan.EDGE_MASK_STEPS) {
+        val t = i / OrbScan.EDGE_MASK_STEPS.toFloat()
+        val fraction = OrbScan.EDGE_SOLID_FRACTION + (1f - OrbScan.EDGE_SOLID_FRACTION) * t
+        add(fraction to Color.Black.copy(alpha = OrbScan.edgeAlpha(fraction)))
+    }
+}.toTypedArray()
 
 private fun clampUnit(raw: Offset): Offset {
     val distance = raw.getDistance()
