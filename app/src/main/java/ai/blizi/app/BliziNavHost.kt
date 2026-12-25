@@ -22,6 +22,9 @@ fun BliziNavHost(container: AppContainer) {
             HomeRoute(
                 repository = container.settingsRepository,
                 nvidiaApi = container.nvidiaApi,
+                fishSpeech = container.fishAudioApi,
+                speechInput = container.speechInput,
+                speaker = container.voiceSpeaker,
                 log = container.log,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }

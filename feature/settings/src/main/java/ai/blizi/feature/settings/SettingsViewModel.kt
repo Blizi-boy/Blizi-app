@@ -5,6 +5,7 @@ import ai.blizi.core.common.log.ConnectionResult
 import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.feature.brain.NvidiaApi
 import ai.blizi.feature.voice.FishAudioApi
+import ai.blizi.feature.voice.FishKeyShape
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,8 @@ data class SettingsUiState(
     val nvidiaTest: TestState = TestState.Idle,
     val fishKeyInput: String = "",
     val hasFishKey: Boolean = false,
+    /** Plain explanation when the saved Fish Audio key does not have a Fish key shape. */
+    val fishKeyWarning: String? = null,
     val voiceIdInput: String = "",
     val savedVoiceId: String = "",
     val hasVoiceId: Boolean = false,
@@ -52,6 +55,7 @@ class SettingsViewModel(
         SettingsUiState(
             hasNvidiaKey = initialStatus.hasNvidiaKey,
             hasFishKey = initialStatus.hasFishKey,
+            fishKeyWarning = savedFishKeyProblem(),
             hasVoiceId = initialStatus.hasVoiceId,
             voiceIdInput = initialVoiceId,
             savedVoiceId = initialVoiceId,
@@ -146,6 +150,20 @@ class SettingsViewModel(
         val typedKey = current.fishKeyInput.trim()
         val voiceId = current.voiceIdInput.trim()
 
+        if (typedKey.isNotEmpty()) {
+            // Refuse to store something that is plainly not a Fish Audio key (for example the
+            // NVIDIA key): saving it would only make speech fail later with a confusing 401.
+            val problem = FishKeyShape.problem(typedKey)
+            if (problem != null) {
+                _uiState.update { it.copy(message = "Fish Audio key not saved. $problem") }
+                logWarn(
+                    "Fish Audio key not saved: rejected before storage " +
+                        "(key shape: ${FishKeyShape.describe(typedKey)})",
+                )
+                return
+            }
+        }
+
         var keySaved = false
         var voiceChanged = false
 
@@ -182,6 +200,7 @@ class SettingsViewModel(
             it.copy(
                 fishKeyInput = "",
                 hasFishKey = status.hasFishKey,
+                fishKeyWarning = savedFishKeyProblem(),
                 hasVoiceId = status.hasVoiceId,
                 savedVoiceId = voiceId,
                 fishTest = TestState.Idle,
@@ -198,6 +217,7 @@ class SettingsViewModel(
             it.copy(
                 fishKeyInput = "",
                 hasFishKey = false,
+                fishKeyWarning = null,
                 fishTest = TestState.Idle,
                 message = "Fish Audio key removed.",
             )
@@ -219,14 +239,36 @@ class SettingsViewModel(
         fishJob?.cancel()
         fishJob = viewModelScope.launch {
             _uiState.update { it.copy(fishTest = TestState.Running) }
-            log.info(TAG, "Fish Audio connection test started")
-            val result = withContext(Dispatchers.IO) { fishAudioApi.verify(key, voice) }
+            val sameAsSavedNvidia = withContext(Dispatchers.IO) {
+                val savedNvidia = runCatching { repository.nvidiaApiKey() }.getOrNull()
+                savedNvidia != null && savedNvidia == key
+            }
+            log.info(
+                TAG,
+                "Fish Audio connection test started (key shape: ${FishKeyShape.describe(key)}, " +
+                    "sameAsNvidiaKey=$sameAsSavedNvidia)",
+            )
+            val checked = withContext(Dispatchers.IO) { fishAudioApi.verify(key, voice) }
+            val result = if (sameAsSavedNvidia && checked is ConnectionResult.Failure) {
+                ConnectionResult.Failure(
+                    "This is the same key saved for NVIDIA, not a Fish Audio key. " +
+                        "Create a Fish Audio key at fish.audio → API Keys (it starts with sk-fish-).",
+                )
+            } else {
+                checked
+            }
             _uiState.update { it.copy(fishTest = TestState.Done(result)) }
             when (result) {
                 is ConnectionResult.Success -> log.info(TAG, "Fish Audio connection test passed: ${result.detail}")
                 is ConnectionResult.Failure -> log.warn(TAG, "Fish Audio connection test failed: ${result.reason}")
             }
         }
+    }
+
+    /** Plain warning about a saved Fish key with the wrong shape; never includes the key. */
+    private fun savedFishKeyProblem(): String? {
+        val saved = runCatching { repository.fishApiKey() }.getOrNull() ?: return null
+        return FishKeyShape.problem(saved)
     }
 
     // ---- Personality -------------------------------------------------------------------
@@ -258,7 +300,11 @@ class SettingsViewModel(
     }
 
     private fun logInfo(message: String) {
-        viewModelScope.launch { log.info(TAG, message) }
+        viewModelScope.launch { runCatching { log.info(TAG, message) } }
+    }
+
+    private fun logWarn(message: String) {
+        viewModelScope.launch { runCatching { log.warn(TAG, message) } }
     }
 
     companion object {

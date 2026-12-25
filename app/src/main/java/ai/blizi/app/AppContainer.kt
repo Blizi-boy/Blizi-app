@@ -1,7 +1,11 @@
 package ai.blizi.app
 
 import ai.blizi.feature.brain.NvidiaApi
+import ai.blizi.feature.voice.AndroidSpeechInput
+import ai.blizi.feature.voice.AndroidVoiceSpeaker
 import ai.blizi.feature.voice.FishAudioApi
+import ai.blizi.feature.voice.SpeechInput
+import ai.blizi.feature.voice.VoiceSpeaker
 import android.content.Context
 import ai.blizi.core.data.db.BliziDatabase
 import ai.blizi.core.data.logs.DatabaseLog
@@ -35,4 +39,10 @@ class AppContainer(context: Context) {
     val nvidiaApi: NvidiaApi by lazy { NvidiaApi() }
 
     val fishAudioApi: FishAudioApi by lazy { FishAudioApi() }
+
+    /** Speech-to-text through Android's SpeechRecognizer (system recognition service). */
+    val speechInput: SpeechInput by lazy { AndroidSpeechInput(appContext) }
+
+    /** Speaker playback with measured levels: AudioTrack for Fish PCM, Android TTS fallback. */
+    val voiceSpeaker: VoiceSpeaker by lazy { AndroidVoiceSpeaker(appContext) }
 }

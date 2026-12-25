@@ -105,7 +105,9 @@ fun OrbHero(
     val visuals = remember(mode) { modeVisuals(mode) }
     val prompt = when {
         isPreview -> "TAP THE ORB TO CYCLE PREVIEW"
+        mode == BliziMode.LISTENING -> "LISTENING · TAP MIC TO FINISH"
         mode == BliziMode.THINKING -> "WAITING FOR NVIDIA…"
+        mode == BliziMode.SPEAKING -> "SPEAKING ALOUD"
         mode == BliziMode.ERROR -> "TAP THE ORB TO DISMISS ERROR"
         else -> "TAP THE ORB TO CYCLE PREVIEW"
     }
@@ -116,7 +118,8 @@ fun OrbHero(
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     // Smooths the raw 0..1 audio level for the speaking animation. Only runs while speaking
-    // and only while the screen is on / Blizi is resumed. Real TTS amplitude plugs in here.
+    // and only while the screen is on / Blizi is resumed. The level is measured from the audio
+    // actually being played (preview states use the synthetic envelope instead).
     LaunchedEffect(mode, lifecycleOwner) {
         if (mode != BliziMode.SPEAKING) {
             smoothedLevel.floatValue = 0f

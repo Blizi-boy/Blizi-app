@@ -3,6 +3,7 @@ package ai.blizi.feature.orb
 import ai.blizi.core.common.BliziInfo
 import ai.blizi.core.common.BliziMode
 import ai.blizi.core.ui.theme.BliziPalette
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,14 +54,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,15 +82,18 @@ private const val THREAD_HEADER_INDEX = 3
 private const val PREVIEW_PANEL_INDEX = 3
 
 /**
- * Phase 3 home screen: the photo-orb interface with a real text conversation.
+ * Phase 4 home screen: the photo-orb interface with a real voice and text conversation.
  *
- * - The orb shows live states driven by the chat (idle, thinking while NVIDIA is answering,
- *   error when the request fails) and can still be tapped/chipped to preview all six states;
- *   preview states are always labelled "PREVIEW" and never make a network call.
+ * - The orb shows live states driven by the voice loop and the chat: idle at rest, listening
+ *   while the microphone transcribes, thinking while NVIDIA is answering, speaking while the
+ *   reply is actually played on the speaker (driven by the real measured audio level), and error
+ *   when a request, microphone or speech failure was reported. While nothing live is running the
+ *   orb can still be tapped/chipped to preview all six states; previews are labelled "PREVIEW".
  * - Before the first message (or while previewing) the state preview panel is shown, as in
  *   Phase 2. Once a conversation starts, the thread replaces that panel and gains a "New chat"
  *   action; the composer at the bottom is always pinned and rises above the keyboard.
- * - No voice, microphone or phone actions exist in this phase.
+ * - The composer has a MIC button for voice input (permission is requested by the app layer),
+ *   the text field, and the send button. No phone actions exist in this phase.
  */
 @Composable
 fun BliziInterfaceScreen(
@@ -99,24 +109,31 @@ fun BliziInterfaceScreen(
     onSelectMode: (BliziMode) -> Unit,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onMicTap: () -> Unit,
     onNewConversation: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visuals = remember(mode) { modeVisuals(mode) }
+    val liveListening = !isPreview && mode == BliziMode.LISTENING && chat.isListening
     val liveThinking = !isPreview && mode == BliziMode.THINKING && chat.isSending
+    val liveSpeaking = !isPreview && mode == BliziMode.SPEAKING && chat.isSpeaking
     val liveError = !isPreview && mode == BliziMode.ERROR
 
     val message = when {
         isPreview -> previewBubbleCopy(mode)
+        liveListening -> "Listening. Speak now, then tap MIC again to finish."
         liveThinking -> "One moment. I am working on a reply."
-        liveError -> "That did not go through. The reason is in the conversation."
+        liveSpeaking -> "Speaking the reply aloud."
+        liveError -> "That did not work. The reason is in the conversation."
         else -> greetingCopy(setup, addressName, hourOfDay)
     }
     val bubbleTag = when {
         isPreview -> visuals.bubbleTag
+        liveListening -> "BLIZI · LISTENING"
         liveThinking -> "BLIZI · THINKING"
+        liveSpeaking -> "BLIZI · SPEAKING"
         liveError -> "BLIZI · ERROR"
         else -> "BLIZI"
     }
@@ -124,7 +141,7 @@ fun BliziInterfaceScreen(
     val showConversation = !isPreview && chat.entries.isNotEmpty()
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
-    val canSend = setup.hasNvidiaKey && !chat.isSending && chat.input.isNotBlank()
+    val canSend = setup.hasNvidiaKey && !chat.isSending && !chat.isListening && chat.input.isNotBlank()
     val submit = {
         if (canSend) {
             // Close the keyboard so the orb and the new reply are visible while waiting.
@@ -134,10 +151,21 @@ fun BliziInterfaceScreen(
     }
 
     // Keep the newest message in view as the thread grows, the state panel in view while
-    // previewing, and the top of the page when a conversation is cleared.
-    LaunchedEffect(showConversation, isPreview, chat.entries.size, chat.isSending) {
+    // previewing, and the top of the page when a conversation is cleared. While Blizi is
+    // listening or speaking the orb itself is brought back into view so its live animation
+    // (and the measured speaking level) is actually visible; when that ends, the newest message
+    // returns to view.
+    LaunchedEffect(
+        showConversation,
+        isPreview,
+        chat.entries.size,
+        chat.isSending,
+        chat.isListening,
+        chat.isSpeaking,
+    ) {
         when {
             isPreview -> listState.animateScrollToItem(PREVIEW_PANEL_INDEX)
+            liveListening || liveSpeaking -> listState.animateScrollToItem(0)
             showConversation -> {
                 val threadItems = 1 + chat.entries.size + (if (chat.isSending) 1 else 0)
                 listState.animateScrollToItem(THREAD_HEADER_INDEX + threadItems - 1)
@@ -195,7 +223,7 @@ fun BliziInterfaceScreen(
                         text = if (isPreview) {
                             "STATE PREVIEW · PHASE ${BliziInfo.PHASE}"
                         } else {
-                            "TEXT CHAT · PHASE ${BliziInfo.PHASE} · NO PHONE ACTIONS"
+                            "VOICE + TEXT · PHASE ${BliziInfo.PHASE} · NO PHONE ACTIONS"
                         },
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
@@ -249,7 +277,9 @@ fun BliziInterfaceScreen(
                 onSend = submit,
                 hasNvidiaKey = setup.hasNvidiaKey,
                 isSending = chat.isSending,
+                isListening = chat.isListening,
                 canSend = canSend,
+                onMicTap = onMicTap,
             )
         }
     }
@@ -415,32 +445,41 @@ private fun UserBubble(text: String) {
 
 @Composable
 private fun ChatBubbleRow(bubble: ChatBubble) {
-    when (bubble.speaker) {
-        ChatSpeaker.USER -> UserBubble(text = bubble.text)
-        ChatSpeaker.BLIZI -> if (bubble.isError) {
-            TaggedCard(
-                text = bubble.text,
-                tag = "BLIZI · NOT DELIVERED",
-                accent = Color(0xFFFF6B6B),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 8.dp),
-                background = Color(0xF01C0D10),
-                borderColor = Color(0xFF5A2A2E),
-                textColor = Color(0xFFFFD0D0),
-            )
-        } else {
-            TaggedCard(
-                text = bubble.text,
-                tag = "BLIZI",
-                accent = BliziPalette.Cyan,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 8.dp),
-            )
-        }
+    when {
+        bubble.isNotice -> TaggedCard(
+            text = bubble.text,
+            tag = "BLIZI · VOICE NOTICE",
+            accent = Color(0xFFFFC24D),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp),
+            background = Color(0xF0151208),
+            borderColor = Color(0xFF4A3B1C),
+            textColor = Color(0xFFF2E2BE),
+        )
+        bubble.speaker == ChatSpeaker.USER -> UserBubble(text = bubble.text)
+        bubble.isError -> TaggedCard(
+            text = bubble.text,
+            tag = "BLIZI · NOT DELIVERED",
+            accent = Color(0xFFFF6B6B),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp),
+            background = Color(0xF01C0D10),
+            borderColor = Color(0xFF5A2A2E),
+            textColor = Color(0xFFFFD0D0),
+        )
+        else -> TaggedCard(
+            text = bubble.text,
+            tag = "BLIZI",
+            accent = BliziPalette.Cyan,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp),
+        )
     }
 }
 
@@ -635,11 +674,30 @@ private fun ComposerBar(
     onSend: () -> Unit,
     hasNvidiaKey: Boolean,
     isSending: Boolean,
+    isListening: Boolean,
     canSend: Boolean,
+    onMicTap: () -> Unit,
 ) {
     val fieldShape = RoundedCornerShape(2.dp)
     val focusRequester = remember { FocusRequester() }
     val fieldInteraction = remember { MutableInteractionSource() }
+    val fieldEnabled = hasNvidiaKey && !isListening
+    val micEnabled = hasNvidiaKey && !isSending
+    val micBg = when {
+        isListening -> Color(0xFF2B1418)
+        micEnabled -> Color(0xFF0C2634)
+        else -> Color(0xFF061119)
+    }
+    val micBorder = when {
+        isListening -> Color(0xFFFF6B6B).copy(alpha = 0.85f)
+        micEnabled -> BliziPalette.Cyan.copy(alpha = 0.75f)
+        else -> Color(0xFF1F3D4D)
+    }
+    val micTint = when {
+        isListening -> Color(0xFFFF8A8A)
+        micEnabled -> BliziPalette.Cyan
+        else -> BliziPalette.Cyan.copy(alpha = 0.35f)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -653,10 +711,30 @@ private fun ComposerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(fieldShape)
+                    .background(micBg)
+                    .border(width = 1.dp, color = micBorder, shape = fieldShape)
+                    .clickable(enabled = micEnabled, role = Role.Button, onClick = onMicTap)
+                    .semantics {
+                        contentDescription = if (isListening) "Stop voice input" else "Start voice input"
+                        stateDescription = when {
+                            isListening -> "Listening"
+                            !hasNvidiaKey -> "Needs an NVIDIA key"
+                            isSending -> "Busy thinking"
+                            else -> "Idle"
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                MicGlyph(tint = micTint, modifier = Modifier.size(20.dp))
+            }
             BasicTextField(
                 value = input,
                 onValueChange = onInputChange,
-                enabled = hasNvidiaKey,
+                enabled = fieldEnabled,
                 singleLine = true,
                 textStyle = TextStyle(
                     color = Color(0xFFDCEBF2),
@@ -665,7 +743,7 @@ private fun ComposerBar(
                 ),
                 cursorBrush = SolidColor(BliziPalette.Cyan),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -678,7 +756,11 @@ private fun ComposerBar(
                             .background(Color(0xFF061119))
                             .border(
                                 width = 1.dp,
-                                color = if (canSend || isSending) Color(0xFF2A5A70) else Color(0xFF1F3D4D),
+                                color = if (canSend || isSending || isListening) {
+                                    Color(0xFF2A5A70)
+                                } else {
+                                    Color(0xFF1F3D4D)
+                                },
                                 shape = fieldShape,
                             )
                             // Taps anywhere in the field focus it; the core text field itself
@@ -686,7 +768,7 @@ private fun ComposerBar(
                             .clickable(
                                 interactionSource = fieldInteraction,
                                 indication = null,
-                                enabled = hasNvidiaKey,
+                                enabled = fieldEnabled,
                                 onClick = { focusRequester.requestFocus() },
                             )
                             .padding(horizontal = 14.dp),
@@ -694,10 +776,10 @@ private fun ComposerBar(
                     ) {
                         if (input.isEmpty()) {
                             Text(
-                                text = if (hasNvidiaKey) {
-                                    "Message Blizi…"
-                                } else {
-                                    "Add an NVIDIA key in Settings"
+                                text = when {
+                                    isListening -> "Listening…"
+                                    hasNvidiaKey -> "Message Blizi…"
+                                    else -> "Add an NVIDIA key in Settings"
                                 },
                                 fontSize = 14.sp,
                                 maxLines = 1,
@@ -737,7 +819,7 @@ private fun ComposerBar(
         }
         Spacer(Modifier.height(7.dp))
         Text(
-            text = "PHASE ${BliziInfo.PHASE} · TEXT CHAT · NO PHONE ACTIONS YET",
+            text = "PHASE ${BliziInfo.PHASE} · VOICE + TEXT · NO PHONE ACTIONS YET",
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
             fontFamily = FontFamily.Monospace,
@@ -748,5 +830,46 @@ private fun ComposerBar(
             color = Color(0xFF4F6B78),
         )
         Spacer(Modifier.height(7.dp))
+    }
+}
+
+/** Small drawn microphone glyph for the voice button (no icon font dependency). */
+@Composable
+private fun MicGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.6.dp.toPx()
+        val headW = w * 0.30f
+        val headH = h * 0.48f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset((w - headW) / 2f, h * 0.08f),
+            size = Size(headW, headH),
+            cornerRadius = CornerRadius(headW / 2f, headW / 2f),
+        )
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.20f, h * 0.24f),
+            size = Size(w * 0.60f, h * 0.56f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.5f, h * 0.80f),
+            end = Offset(w * 0.5f, h * 0.93f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.33f, h * 0.93f),
+            end = Offset(w * 0.67f, h * 0.93f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }

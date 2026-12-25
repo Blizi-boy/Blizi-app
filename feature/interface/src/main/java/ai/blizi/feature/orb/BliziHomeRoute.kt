@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -24,11 +25,13 @@ private const val NO_PREVIEW = -1
 /**
  * Host for [BliziInterfaceScreen].
  *
- * Live state (Phase 3): the orb is IDLE at rest, turns THINKING while a chat reply is being
- * fetched from NVIDIA, returns to IDLE on success and shows ERROR if the request failed. The
- * six-state preview is still available by tapping the orb or picking a chip: preview states are
- * labelled "PREVIEW" and make no network call. Starting a chat send leaves preview and shows the
- * real THINKING state. The speaking envelope remains synthetic until Phase 4 provides real audio.
+ * Live state (Phase 4): the orb is IDLE at rest; LISTENING while the microphone is transcribing;
+ * THINKING while a reply is being fetched from NVIDIA; SPEAKING while the reply is actually being
+ * played aloud (the equalizer and glow are driven by [voiceLevel], the real measured output level);
+ * and ERROR if a request, microphone or speech failure was reported. The six-state preview is
+ * still available by tapping the orb or picking a chip while nothing live is running: preview
+ * states are labelled "PREVIEW" and make no network call. Starting a voice or text request leaves
+ * preview and shows the real live state.
  */
 @Composable
 fun BliziHomeRoute(
@@ -41,10 +44,12 @@ fun BliziHomeRoute(
     onClearError: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
+    voiceLevel: () -> Float = { 0f },
+    onMicTap: () -> Unit = {},
     onOrbStateChanged: (BliziMode, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    // -1 means "not previewing": the orb follows the real chat state.
+    // -1 means "not previewing": the orb follows the real conversation and voice state.
     var previewOrdinal by rememberSaveable { mutableIntStateOf(NO_PREVIEW) }
     val previewMode = BliziMode.entries.getOrNull(previewOrdinal)
     val previewLevel = remember { mutableFloatStateOf(0f) }
@@ -62,18 +67,26 @@ fun BliziHomeRoute(
         }
     }
 
+    val liveListening = chat.isListening
+    val liveThinking = chat.isSending
+    val liveSpeaking = chat.isSpeaking && !liveListening && !liveThinking
+    val busy = liveListening || liveThinking || liveSpeaking
+
     val mode = when {
-        chat.isSending -> BliziMode.THINKING
+        liveListening -> BliziMode.LISTENING
+        liveThinking -> BliziMode.THINKING
         previewMode != null -> previewMode
+        liveSpeaking -> BliziMode.SPEAKING
         chat.lastError != null -> BliziMode.ERROR
         else -> BliziMode.IDLE
     }
-    val isPreview = previewMode != null && !chat.isSending
+    val isPreview = previewMode != null && !busy
 
-    // Synthetic 0..1 speech envelope for the speaking preview only. Stops with the lifecycle
-    // (screen off / backgrounded), so nothing consumes CPU while the phone is idle.
-    LaunchedEffect(mode, lifecycleOwner) {
-        if (mode != BliziMode.SPEAKING) {
+    // Synthetic 0..1 speech envelope for the speaking PREVIEW only. Live speech uses the real
+    // measured audio level from the view model. Preview stops with the lifecycle (screen off /
+    // backgrounded), so nothing consumes CPU while the phone is idle.
+    LaunchedEffect(mode, isPreview, lifecycleOwner) {
+        if (mode != BliziMode.SPEAKING || !isPreview) {
             previewLevel.floatValue = 0f
             return@LaunchedEffect
         }
@@ -87,8 +100,15 @@ fun BliziHomeRoute(
         }
     }
 
-    // Stable lambda so the orb's smoothing effect is not restarted by recomposition.
-    val audioLevel = remember { { previewLevel.floatValue } }
+    // Stable lambda so the orb's smoothing effect is not restarted by recomposition. While a
+    // preview state is selected the preview envelope feeds the orb; otherwise the real level
+    // measured from the audio being spoken is used (0 when nothing is audible).
+    val latestVoiceLevel = rememberUpdatedState(voiceLevel)
+    val audioLevel = remember {
+        {
+            if (previewOrdinal != NO_PREVIEW) previewLevel.floatValue else latestVoiceLevel.value()
+        }
+    }
     val timeState = rememberOrbTime()
 
     // Logs real changes of what the orb is showing: preview states vs live states. The initial
@@ -104,14 +124,14 @@ fun BliziHomeRoute(
     val clearError = { if (chat.lastError != null) onClearError() }
 
     val selectMode: (BliziMode) -> Unit = { next ->
-        if (!chat.isSending) {
+        if (!busy) {
             clearError()
             previewOrdinal = if (next == BliziMode.IDLE) NO_PREVIEW else next.ordinal
         }
     }
 
     val orbTap: () -> Unit = {
-        if (!chat.isSending) {
+        if (!busy) {
             if (chat.lastError != null && previewMode == null) {
                 // Dismiss a live error and return to the resting orb.
                 clearError()
@@ -124,15 +144,21 @@ fun BliziHomeRoute(
     }
 
     val sendMessage: () -> Unit = {
-        if (!chat.isSending && chat.input.isNotBlank() && setup.hasNvidiaKey) {
+        if (!chat.isSending && !chat.isListening && chat.input.isNotBlank() && setup.hasNvidiaKey) {
             // A real request takes over from any preview animation.
             previewOrdinal = NO_PREVIEW
             onSend()
         }
     }
 
-    // A new conversation is allowed at any time; while a reply is pending it also cancels
-    // the in-flight request in the view model, and the orb returns to live idle.
+    // A real microphone session always leaves preview so LISTENING reflects what is happening.
+    val micTap: () -> Unit = {
+        previewOrdinal = NO_PREVIEW
+        onMicTap()
+    }
+
+    // A new conversation is allowed at any time; while busy it also cancels the request,
+    // microphone and speech in the view model, and the orb returns to live idle.
     val newConversation: () -> Unit = {
         previewOrdinal = NO_PREVIEW
         onNewConversation()
@@ -151,6 +177,7 @@ fun BliziHomeRoute(
         onSelectMode = selectMode,
         onInputChange = onInputChange,
         onSend = sendMessage,
+        onMicTap = micTap,
         onNewConversation = newConversation,
         onOpenSettings = onOpenSettings,
         onOpenLogs = onOpenLogs,

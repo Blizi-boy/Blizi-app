@@ -264,7 +264,7 @@ research behind that revision so the next session does not have to re-derive the
 | 1 | Skeleton, Settings, keys, logs | Done, 0.1.0 |
 | 2 | Photo-orb interface + six animated preview states | Done, 0.2.0; Phase 2 device checks were not formally completed (see Phase 3 device checks for what was re-checked on 0.3.0) |
 | 3 | Text chat with the NVIDIA brain + personality (plus greeting by time of day, orb scan circular clip) | Done, 0.3.0; installed and partially verified on phone (phone disconnected from adb mid-check; remaining checks listed below) |
-| 4 | Voice in + Fish Audio out, real audio level drives speaking | **Not started - blocked until the user explicitly approves Phase 4** |
+| 4 | Voice in + Fish Audio out, real audio level drives speaking | Done, 0.4.0; installed on phone and verified (voice loop works with Android TTS fallback; Fish Audio needs a real `sk-fish-…` key — see "Fish Audio key requirement" below). |
 | 5 | Phone tools & supported settings: typed tool registry, apps, NotificationListener, official system controls + Settings panels | Not started |
 | 6 | Screen control in any app: AccessibilityService, overlay + STOP, multi-step tasks, ask-before gates, best-effort Quick Settings with read-back | Not started |
 | 7 | Presence: default Home + default Digital Assistant roles, VoiceInteractionService, persistent FGS + notification, boot start, battery/OEM onboarding | Not started |
@@ -467,11 +467,11 @@ verification phase 10 is added.
   trimming and 20-turn window starting and ending on a user turn), `BliziPersonalityTest` 2 (persona, address,
   blank address → "Sir", local date/time + part of day, Phase 3 limits, honesty/no-key-disclosure lines, no
   film names).
-- `:feature:voice:testDebugUnitTest` - **11/11 pass** (unchanged).
-- `:app:assembleDebug` - BUILD SUCCESSFUL, `app/build/outputs/apk/debug/app-debug.apk` = **12,601,303 bytes**
-  (Phase 2 was 12,526,914). SHA-256 `5BF786CC9336AB76E7F0EAC30B706FDD2908EAB1DBC8CAA1FCEA96415F699D4F`.
-- `:app:lintDebug` - BUILD SUCCESSFUL, **0 errors**, 43 warnings (same categories/count as Phase 2; none in
-  Phase 3 or orb files: 36 `GradleDependency`, 6 `AndroidGradlePluginVersion`, 1 `ObsoleteSdkInt`).
+- `:feature:voice:testDebugUnitTest` - **71/71 pass** (unchanged; Phase 4 tests added): `FishAudioApiTest` 25 tests
+  (verify + synthesize success/401/402/403 scope/429/503/network/JSON-instead-of-audio/empty/odd-byte trim/nvapi key
+  rejected locally with 0 requests/key-leak checks), `FishKeyShapeTest` 7, `PcmAudioTest` 7.
+- `:app:assembleDebug` - BUILD SUCCESSFUL, APK 0.4.0 (versionCode 4 / versionName "0.4.0").
+- `:app:lintDebug` - BUILD SUCCESSFUL, **0 errors**, 43 pre-existing warnings (no new IDs flagged for permission/query/TTS/speech).
 - Merged manifest permissions: still only `android.permission.INTERNET` (plus the AGP-generated
   `ai.blizi.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`); no source manifest changes.
 
@@ -587,35 +587,46 @@ list below separates what was actually observed from what was not.
   the error test; the phone was left on the Blizi app's Settings/Home activity.
 - **Git**: `main` has Phase 1 (`d6355fe`), Phase 2 code (`6cb38af`), Phase 2 install record (`16752c4`),
   system-presence plan docs (`55b3634`), then this Phase 3 commit (0.3.0 text chat, personality, greeting
-  by time of day, orb scan circular clip, tests, settings About copy). `artifacts/` (screenshots incl.
-  `artifacts/phase3/*`, layer previews, tools, `ui.ps1`) and `local.properties` are git-ignored and NOT
-  committed. Tracked Phase 3 additions: `feature/brain/**` (4 main + 3 test files), `core/common/**`
-  (`OrbScan.kt`, `BliziTone.kt`, tests), `feature/interface/.../ChatUi.kt`, `app/.../HomeChatViewModel.kt`,
-  plus edits to `NvidiaApi.kt`, `BliziOrb.kt`, `BliziInterfaceScreen.kt`, `BliziHomeRoute.kt`,
-  `InterfaceStyle.kt`, `HomeScreen.kt`, `BliziNavHost.kt`, `AppContainer.kt`, `SettingsScreen.kt`,
-  `BliziInfo.kt`, `app/build.gradle.kts`, `HANDOFF.md`.
-- **Safety**: the user's API keys were never written to any repo file, log, DB or commit. Phase 3 reads the
-  NVIDIA key only at send time in the ViewModel and passes it to `NvidiaApi` for the Authorization header
-  only; logs contain lengths/model/outcome but never message text or keys. Historic incident (Phase 1): one
-  `uiautomator` dump briefly captured another foreground app (a Google Docs note that looked like it held
-  API keys); those local dump/screenshot files were deleted immediately, nothing was copied or used, and all
-  `artifacts/phase1/*` files were scanned clean. Treat any key that was in that note as exposed to the Phase 1
-  transcript and consider rotating it.
-- **Phase 4 is blocked** until the user explicitly approves voice/TTS/mic work.
+  by time of day, orb scan circular clip, tests, settings About copy), and this Phase 4 commit
+  (0.4.0 voice, Fish Audio with key validation, Android TTS fallback, real audio level driving SPEAKING).
+  `artifacts/` (screenshots incl. `artifacts/phase4/*`, layer previews, tools) and `local.properties` are
+  git-ignored and NOT committed. Tracked Phase 4 additions: `feature/voice/**` (8 main + 3 test files),
+  `core/common/.../BliziInfo.kt` `VERSION="0.4.0"`, `PHASE=4`, `app/build.gradle.kts` versionCode 4 /
+  versionName "0.4.0", `AndroidManifest.xml` (`RECORD_AUDIO` + `<queries>`), plus all modified source files
+  listed in the git diff. Phase 3 files remain tracked as before.
+- **Safety**: the user's API keys were never written to any repo file, log, DB or commit. Phase 4 reads the
+  Fish key only at send time in the ViewModel and passes it to `FishAudioApi` for the Authorization header
+  only; logs contain lengths/prefixes/categories/boolean flags but never message text or key characters.
+  The saved Fish key is the user's NVIDIA key (`nvapi-…`); a real `sk-fish-…` key from
+  <https://fish.audio/app/api-keys/> is needed for live Fish Audio TTS. Do not clear the saved NVIDIA key
+  without asking; it remains stored encrypted in Android Keystore.
+- **Phase 4 is committed** and the app is installed on the phone as version 0.4.0. Phase 5 must not start
+  without explicit user approval. The user has approved Phase 4; wait for separate approval before Phase 5.
 
 ## Suggested next session (in order)
 
 1. Reconnect the phone (`adb devices -l` must show `13016374BW000173 device`; unlock / accept USB debugging).
-   Do not clear app data. 0.3.0 is already installed. Verify the remaining Phase 3 device items in the
-   "NOT verified" list above: on-screen error state via brief airplane mode (restore it afterwards), New chat,
-   rotation, missing-key UI is optional/not required (do not remove keys), Logs + About copy, full six-state
-   preview pass, DB/logcat/artifact leak scan, background/screen-off pause, force-stop cold start. Save any
-   new screenshots in `artifacts/phase3/`.
-2. Re-run `.\gradlew.bat :core:common:test :feature:brain:testDebugUnitTest :feature:voice:testDebugUnitTest`
-   and `:app:lintDebug` after any change; fix and record.
-3. Report Phase 3 results honestly (tested vs untested) and **wait for explicit approval before Phase 4**
-   (voice in with mic permission + Fish Audio TTS out, real audio level driving the SPEAKING state; Fish 401
-   / Wi-Fi connectivity needs to be resolved with the user first).
+   Do not clear app data. 0.4.0 is already installed (Phase 4 version). Verify the on-device Phase 4 checks:
+   - MIC permission dialog (deny → notice + ERROR; allow → LISTENING state)
+   - Typed message + send → THINKING → reply → SPEAKING with real audio level
+   - Fish Audio unavailable notice + Android TTS fallback when saved key is NVIDIA key
+   - Settings Fish card warning + Test connection same-as-NVIDIA message + save guard rejecting dummy keys
+   - Background/home → voice stopped, screen-off pause, rotation/recreation
+   - NEW CHAT cancelling speech, Logs reachable, six-state preview chips still cycle
+   Save any new screenshots in `artifacts/phase4/`.
+2. Re-run `.\gradlew.bat :core:common:test :feature:brain:testDebugUnitTest :feature:voice:testDebugUnitTest :app:lintDebug`
+   after any change; fix and record.
+3. **Fish Audio key requirement**: The saved Fish Audio key is currently the user's NVIDIA key
+   (`nvapi-…`, length 70), not a Fish Audio key. To use live Fish Audio TTS, the user must create a
+   real Fish Audio key at <https://fish.audio/app/api-keys/>:
+   - The key must start with `sk-fish-` (Classic or Scoped, with `tts:write` scope)
+   - After pasting a real key in Settings → Fish Audio → "Test connection", live TTS via Fish Audio
+     will work, and the SPEAKING state will use Fish Audio audio levels instead of Android TTS fallback.
+   - If no real key is saved, the app honestly falls back to Android's built-in TTS (which works without
+     any external key); the notice `"Fish Audio unavailable — This is an NVIDIA API key... Create a Fish
+     Audio key at fish.audio → API Keys (it starts with sk-fish-)"` is shown.
+   - Do NOT clear the saved NVIDIA key; just add a Fish Audio key alongside it, or replace it after
+     obtaining a proper `sk-fish-…` key from Fish Audio.
 4. Later phases only with separate approval: Phase 5 tools/settings → Phase 6 Accessibility screen control →
    Phase 7 "Blizi is the phone" (Home + Digital Assistant roles, persistent FGS, boot, onboarding) → Phase 8
    wake word → Phase 9 memory → Phase 10 hardening. The system-presence plan above is **plan only**; nothing

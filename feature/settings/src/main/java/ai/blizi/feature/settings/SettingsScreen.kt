@@ -219,18 +219,32 @@ private fun FishAudioCard(
     SettingsCard(
         title = "Fish Audio",
         subtitle = "The voice. Turns Blizi's replies into speech.",
-        badge = { StatusBadge(if (state.hasFishKey) "Key saved" else "Not set", active = state.hasFishKey) },
+        badge = {
+            when {
+                state.hasFishKey && state.fishKeyWarning != null ->
+                    StatusBadge("Check saved key", active = false)
+                state.hasFishKey -> StatusBadge("Key saved", active = true)
+                else -> StatusBadge("Not set", active = false)
+            }
+        },
     ) {
         SecretField(
             value = state.fishKeyInput,
             onValueChange = onKeyChange,
             label = "Fish Audio API key",
             supporting = if (state.hasFishKey) {
-                "A key is saved. Enter a new key to replace it."
+                "A key is saved. Enter a new Fish Audio key to replace it."
             } else {
-                "Paste your Fish Audio API key."
+                "Paste your Fish Audio API key. It starts with sk-fish-."
             },
         )
+        if (state.hasFishKey && state.fishKeyWarning != null) {
+            Text(
+                text = "Saved key problem: ${state.fishKeyWarning}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         OutlinedTextField(
             value = state.voiceIdInput,
             onValueChange = onVoiceIdChange,
@@ -301,8 +315,9 @@ private fun AddressCard(
 private fun AboutCard() {
     SettingsCard(
         title = "${BliziInfo.NAME} ${BliziInfo.VERSION} · Phase ${BliziInfo.PHASE}",
-        subtitle = "Photo-orb interface with six animated states and real text chat " +
-            "with the NVIDIA brain. Voice arrives in Phase 4; phone actions are not available yet.",
+        subtitle = "Photo-orb interface with six animated states, text chat with the NVIDIA brain, " +
+            "and voice: speech to text in, Fish Audio speech out with Android TTS as fallback. " +
+            "Phone actions are not available yet.",
     ) {}
 }
 

@@ -2,6 +2,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Voice input (Phase 4): requested at runtime only when the user taps MIC. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!--
+      Public package visibility for Android 11+:
+      - SpeechRecognizer.isRecognitionAvailable / createSpeechRecognizer need to see the
+        system recognition service (android.speech.RecognitionService).
+      - Android's TextToSpeech engine binds through android.intent.action.TTS_SERVICE.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".BliziApplication"

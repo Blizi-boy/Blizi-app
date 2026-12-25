@@ -49,7 +49,7 @@ private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
         glow = Color(0xFF2FE3BE),
         bubbleTag = "BLIZI · LISTENING PREVIEW",
         previewSummary = "Preview listening · faster rings and expanding ripples.",
-        previewFootnote = "Preview only · the microphone is not recording yet.",
+        previewFootnote = "Preview only · the microphone is not recording.",
     ),
     BliziMode.THINKING to ModeVisuals(
         accent = Color(0xFFFFC24D),
@@ -63,7 +63,7 @@ private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
         glow = Color(0xFF63E2FF),
         bubbleTag = "BLIZI · SPEAKING PREVIEW",
         previewSummary = "Preview speaking · bars, glow and scale follow the audio level.",
-        previewFootnote = "Synthetic speech envelope · live TTS audio arrives in Phase 4.",
+        previewFootnote = "Preview only · synthetic envelope; live speech uses the measured audio level.",
     ),
     BliziMode.EXECUTING to ModeVisuals(
         accent = Color(0xFF8FA0FF),
@@ -83,10 +83,12 @@ private val ModeVisualsMap: Map<BliziMode, ModeVisuals> = mapOf(
 
 fun modeVisuals(mode: BliziMode): ModeVisuals = ModeVisualsMap.getValue(mode)
 
-/** Summary line for the state-preview panel; live thinking/error use real wording, not "preview". */
+/** Summary line for the state-preview panel; live states use real wording, not "preview". */
 fun stateSummary(mode: BliziMode, isPreview: Boolean): String = when {
     isPreview -> modeVisuals(mode).previewSummary
+    mode == BliziMode.LISTENING -> "Listening · faster rings and expanding ripples."
     mode == BliziMode.THINKING -> "Thinking · amber glow, fast rings, radar sweep."
+    mode == BliziMode.SPEAKING -> "Speaking · bars, glow and scale follow the measured audio level."
     mode == BliziMode.ERROR -> "Error · stalled rings and a slow red pulse."
     else -> modeVisuals(mode).previewSummary
 }
@@ -94,8 +96,10 @@ fun stateSummary(mode: BliziMode, isPreview: Boolean): String = when {
 /** Footnote for the state-preview panel. Live states never claim that nothing happened. */
 fun stateFootnote(mode: BliziMode, isPreview: Boolean): String = when {
     isPreview -> modeVisuals(mode).previewFootnote
+    mode == BliziMode.LISTENING -> "Live · the microphone is transcribing your speech."
     mode == BliziMode.THINKING -> "Live · waiting for NVIDIA to answer."
-    mode == BliziMode.ERROR -> "Live · the last request failed; the reason is in the conversation."
+    mode == BliziMode.SPEAKING -> "Live · the level comes from the audio being played."
+    mode == BliziMode.ERROR -> "Live · the last requested action failed; the reason is in the conversation."
     else -> modeVisuals(mode).previewFootnote
 }
 
