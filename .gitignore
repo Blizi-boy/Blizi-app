@@ -1,0 +1,25 @@
+# Gradle / build output
+.gradle/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+
+# Local machine configuration (SDK path only; never put secrets in git)
+local.properties
+
+# Keystores and signing material
+*.jks
+*.keystore
+keystore.properties
+
+# Local test artifacts (screenshots, pulled logs)
+artifacts/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
