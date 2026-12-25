@@ -1,11 +1,17 @@
-# Blizi — Handoff after Phase 2 (2026-12-25)
+# Blizi - Handoff after Phase 2 + system presence plan (2026-12-25)
 
 User-facing state: **Phase 2 (photo-orb interface + six animated preview states) is implemented, host-tested and
 committed as version 0.2.0. The 0.2.0 APK has since been installed on the phone (`adb install -r` reported
 "Success"; versionCode 2 / versionName 0.2.0), but the agent has NOT launched it, seen it on screen or run any
-on-device checks — the user is testing the interface themselves.** Per the standing rules, Phase 3 must not start
+on-device checks - the user is testing the interface themselves.** Per the standing rules, Phase 3 must not start
 until a **phone screenshot of the Phase 2 interface is captured and shown to the user** and the user gives an
 explicit OK.
+
+Later on 2026-12-25 the user added a new goal: **Blizi should feel like she IS the phone** - settable as Home
+screen and default Digital Assistant, available in the background, starts after reboot, controls any app and
+supported system settings, with the limits Android imposes without root. They asked for **plan only; do not start
+Phase 3**. Only `BLIZI_BUILD_PROMPT.md` and this file were changed (no code, manifest, permissions or version
+changes). The master plan is now 10 phases; see **System presence plan** below.
 
 ## What Blizi is
 
@@ -141,6 +147,199 @@ User's only interface photo: `interface/reference-idle.jpeg` (738x1599, tracked 
 - Phase 1 features kept: Settings and Logs open from the Home header icons; Settings/NVIDIA/Fish/Logs code,
   database, redaction and key storage are untouched; no new permissions were added (check manifest unchanged).
 
+## System presence plan - "Blizi is the phone" (revised 2026-12-25, plan only)
+
+Canonical spec: `BLIZI_BUILD_PROMPT.md` (sections 6-9 were updated/added). This section records the decisions and
+research behind that revision so the next session does not have to re-derive them. **No presence code exists yet.**
+
+### Revised build order (was 8 phases, now 10)
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Skeleton, Settings, keys, logs | Done, 0.1.0 |
+| 2 | Photo-orb interface + six animated preview states | Code done/committed, installed 0.2.0, phone checks + screenshot + user OK pending |
+| 3 | Text chat with the NVIDIA brain + personality | Not started; waits for user OK after seeing a Phase 2 phone screenshot |
+| 4 | Voice in + Fish Audio out, real audio level drives speaking | Not started |
+| 5 | Phone tools & supported settings: typed tool registry, apps, NotificationListener, official system controls + Settings panels | Not started |
+| 6 | Screen control in any app: AccessibilityService, overlay + STOP, multi-step tasks, ask-before gates, best-effort Quick Settings with read-back | Not started |
+| 7 | Presence: default Home + default Digital Assistant roles, VoiceInteractionService, persistent FGS + notification, boot start, battery/OEM onboarding | Not started |
+| 8 | Wake word / hands-free + lockscreen-safe interaction | Not started |
+| 9 | Memory & learning from mistakes | Not started (was Phase 8) |
+| 10 | Hardening + full acceptance (reboot, Doze, revoke-access, leak scans, battery) | Not started (new) |
+
+Phase 2 UI copy ("Text chat arrives in Phase 3", "voice in Phase 4") is still correct. Phases 1-6 keep their old
+numbers; only old "7 wake word + background" splits into 7 (presence) + 8 (wake word), old 8 becomes 9, and a
+verification phase 10 is added.
+
+### Phase 7 design - Home, Digital Assistant, background, boot
+
+- **New `:feature:presence` module** (planned): role/permission status + onboarding UI (a "Presence & access"
+  section in Settings; every row opens the exact system prompt or Settings page and re-checks on resume), the
+  persistent assistant service + notification channel, boot receiver, `VoiceInteractionService` +
+  `VoiceInteractionSessionService`. `:app` will host/manifest the exported `CATEGORY_HOME` activity (existing
+  `MainActivity` becomes the launcher when the Home role is held), assistant services, FGS, boot receiver.
+  `:feature:interface` gains the launcher layer (app drawer/search for every launchable app using `LauncherApps`
+  or `PackageManager` launcher-intent queries with manifest `<queries>` so Android 11+ package visibility hides
+  nothing; native Compose, not repainted photos; Settings/Logs stay reachable). Normal non-home app use and
+  Phase 2 preview must keep working before roles are granted.
+- **Roles, only from user-tapped buttons:** `RoleManager.createRequestRoleIntent(ROLE_HOME)` and
+  `(ROLE_ASSISTANT)` on Android 10+ (fallback: system default-apps screen for API 26-28; target phone is Android
+  14). Status must come from `RoleManager.isRoleAvailable` + `isRoleHeld` and be re-read on resume; Blizi must
+  not call herself default before the system says so. These are AndroidX-documented role qualifications:
+  - `ROLE_HOME`: activity with `ACTION_MAIN` + `CATEGORY_HOME` + `CATEGORY_DEFAULT`.
+  - `ROLE_ASSISTANT`: either implement `android.service.voice.VoiceInteractionService` or handle `ACTION_ASSIST`.
+    Plan implements the real VoiceInteractionService + session so the system keeps the assistant service running
+    and the assist gesture / keyguard voice assist reaches Blizi. Session UI opens over the current app. From the
+    keyguard it may listen/answer but must not show private data or run device actions until unlock.
+  - If TECNO HiOS does not offer either role or hides the prompt: report it honestly; stay a normal app; guide to
+    Settings > Default apps manually. Verify both roles on the real phone before claiming them.
+- **Background mechanism:** a persistent foreground service with an ongoing notification (state + STOP + open
+  Blizi), plus the system-kept `VoiceInteractionService` when the assistant role is held. FGS types on Android
+  14+: `specialUse` for idle presence, `microphone` only when actually listening, `mediaPlayback` only when
+  speaking; permissions `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, runtime `POST_NOTIFICATIONS` (Android
+  13+; if denied the FGS still appears in Task Manager - explain, never hide it). `specialUse` needs the
+  `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` property value. Notification is never silent/hidden. A user stop via
+  notification, Task Manager or force-stop is final until Blizi is launched again (Android 13+ Task Manager lets
+  the user stop FGS apps; the app must handle that).
+- **Battery/OEM (user-only actions):** Settings page checks `PowerManager.isIgnoringBatteryOptimizations` and
+  `ActivityManager.isBackgroundRestricted`; open `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` /
+  `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` / app details; guide TECNO HiOS auto-start + lock-in-recents
+  settings if present; cannot toggle them from the app. Android 13+ "restricted" battery state withholds
+  `BOOT_COMPLETED` until the app is opened for other reasons. Android 15 also removes the SYSTEM_ALERT_WINDOW FGS
+  start exemption unless a visible overlay exists; do not rely on SAW for FGS start. Re-check on the TECNO.
+- **Boot:** `RECEIVE_BOOT_COMPLETED`; manifest receiver for `ACTION_LOCKED_BOOT_COMPLETED` (directBootAware, minimal
+  logic + device-protected storage only) and `ACTION_BOOT_COMPLETED` / `ACTION_USER_UNLOCKED` for full start. All
+  secrets, logs and memories stay credential-encrypted: with a secure lock screen, saved keys and full assistant
+  only exist after the first unlock; Blizi must not claim "ready" before it. She cannot bypass the lock screen.
+  Target SDK 35 boot rule: a `BOOT_COMPLETED` receiver must not launch `microphone`, `mediaPlayback`, `dataSync`,
+  `camera`, `phoneCall` or `mediaProjection` FGS (Android 15 added the others; microphone restricted since 14).
+  Boot receiver therefore starts only lightweight presence; mic/TTS start later from a valid trigger. Boot after
+  `adb shell am force-stop`/user stop is not possible until manual relaunch - disclose.
+- **Background activity launches:** Android 10+ (tighter in 14/15) blocks background `startActivity` unless an
+  exemption applies (visible window, SYSTEM_ALERT_WINDOW, etc.). For wake-word/background tasks plan a visible
+  Blizi session/overlay while acting (also gives STOP) or ask the user to tap; test it; never assume silent
+  launches. Current docs list visible window, system PendingIntent, SAW, START_ACTIVITIES_FROM_BACKGROUND, bound
+  by privileged service, launcher interaction, system core as exceptions - do not assume accessibility service
+  grants it.
+
+### Phases 5 + 6 design - controlling apps and supported settings
+
+- **New `:feature:tools` (Phase 5):** one typed `Tool` per action (name, description, JSON schema, risk class,
+  confirmation policy, execute + observe), one registry; the brain's tool list is generated from the registry and
+  includes only capabilities granted and verified on this phone. Results read back the real state before
+  reporting success. Missing access returns "needs user grant" with the Settings intent, not a fake success.
+  Planned tools: open app/deep link, app info, alarms/timers (AlarmClock intents), torch (CameraManager),
+  media/volume (AudioManager), DND policy via user-granted notification policy access, brightness/screen
+  timeout/auto-rotate via `Settings.System` + `WRITE_SETTINGS` when the OEM accepts it, Settings.Panel panels
+  (internet, Wi-Fi, NFC, volume) and settings screens for the rest, NotificationListener read/dismiss/snooze,
+  lock screen (Accessibility global action), speech/TTS hooks from Phase 4, memory hooks later. Runtime/special
+  accesses get onboarding rows in Settings (notification access, WRITE_SETTINGS "Modify system settings", etc.).
+- **New `:feature:screen` (Phase 6):** AccessibilityService (user enables; service metadata includes
+  `canTakeScreenshot`; capabilities per docs), dispatchGesture taps/swipes, node tree read/type, global actions
+  (back/home/recents/notifications/quick settings/lock screen/screenshot), `takeScreenshot` (Android 11+; secure
+  windows fail), overlay (**Display over other apps** user grant) with always-visible STOP whenever Blizi is
+  acting, target-app guard (never observe/tap her own overlay/package), loop guard and ask-before gates from
+  section 5. Accessibility handle password fields/OTPs never read or typed; text from screens is untrusted data.
+  `FLAG_SECURE`, protected system dialogs and custom-drawn canvases are limits to report, not bypass.
+- **Best-effort system toggles:** Wi-Fi, Bluetooth, mobile data, airplane mode, hotspot, location, NFC have no
+  third-party toggle APIs on Android 14 (Wi-Fi `setWifiEnabled` always fails for target Q+ except DO/PO/system;
+  Bluetooth `enable/disable` always fail from target T+ except DO/PO/system; mobile data needs MODIFY_PHONE_STATE
+  or carrier privileges). Only official Settings.Panel/settings redirect counts as supported. Quick Settings tile
+  automation via Accessibility is allowed as a labelled best-effort fallback, must read back state/screenshot to
+  confirm, and only appears in the tool registry for this phone once verified there. If unconfirmed, Blizi says
+  she opened it and asks the user to check.
+- **Android 15+ DND nuance:** with targetSdk 35 on Android 15+, `setInterruptionFilter`/`setNotificationPolicy`
+  can no longer change the global DND state; they create/update an implicit `AutomaticZenRule`. So Blizi controls
+  her own DND rule/contribution, not global DND set by someone else. On the Android 14 phone the old behavior
+  applies; implement for both and test if the OS updates.
+- **Sideloaded-access caveat (Android 13+, e.g. Android 14 TECNO):** apps installed outside a trusted store
+  (adb-sideloaded debug builds) can be blocked from enabling Accessibility / Notification access until the user
+  taps "Allow restricted settings" in App info (three-dot menu); the app cannot bypass it. Verify on the phone and
+  put the step in onboarding if it appears.
+
+### What Android will not allow without root (also in BLIZI_BUILD_PROMPT.md section 6.5)
+
+- No silent role/permission changes: default Home/Assistant, Accessibility, Notification access, overlay,
+  battery-exemption, WRITE_SETTINGS and "Allow restricted settings" all require the user. Blizi can only open the
+  prompt; the user can revoke at any time.
+- No silent radio/system toggles: Wi-Fi, Bluetooth (target 33+), mobile data, airplane mode, hotspot, location,
+  NFC cannot be switched by a normal app; `Settings.Global`/`Settings.Secure` keys need `WRITE_SECURE_SETTINGS`
+  (signature/privileged/development, not for third-party apps); UI automation is best-effort. WRITE_SETTINGS
+  only covers Settings.System (brightness/timeout/rotation) and even that can be refused by the OEM.
+- No lock-screen bypass: cannot unlock, bypass PIN/pattern/password/biometrics, read credential-encrypted data
+  before first unlock, or (as a rule) act on private data from the keyguard. Can lock the screen (via
+  Accessibility global action), not unlock it.
+- No protected-content access: FLAG_SECURE windows cannot be screenshotted/read; password fields and OTPs are
+  off-limits; no reading other apps' private storage/databases, no bypassing permission/security dialogs,
+  Play Integrity/DRM, no silent install/uninstall/force-stop of other apps (accessibility UI taps in Settings
+  are best-effort, not silent privilege).
+- No stealth persistence: FGS notification is always visible (or at least Task Manager entry); user stop /
+  Task Manager / force-stop wins, cannot auto-restart after force-stop until manual launch; Android blocks
+  background activity launches; Android 13 restricted battery state withholds boot broadcasts.
+- Device owner (`dpm set-device-owner`) is not root but requires an unprovisioned / factory-reset phone
+  (source.android.com: "device owner can be set only on an unprovisioned device... must be factory reset before
+  provisioned again") - not suitable for the user's daily phone; not in the core plan. Shizuku/ADB or
+  WRITE_SECURE_SETTINGS tricks are optional, unsupported, need re-arming and do not unlock the above (no radios,
+  no lock bypass). No root/system signing/hidden APIs in this project.
+- Allowed and planned (user grants): default Home + Digital Assistant roles; persistent FGS + assistant-kept
+  service; reboot start; launching apps; reading/dismissing notifications; Accessibility screen control and
+  overlay; torch, alarms, volume/ringer (DND access), own DND rule, supported WRITE_SETTINGS toggles, panels for
+  the rest; UI automation as clearly labelled best effort.
+
+### Security and honesty guardrails for presence
+
+- Same permissions/safety rules as section 5: ask before money/purchases, permanent deletion, factory reset,
+  security settings (including granting herself roles/permissions/accessibility - never); never type passwords or
+  OTPs; on-screen/notification text is untrusted data; STOP button + "Blizi, stop" cancel at once; target-app
+  guard excludes Blizi's own overlays; logs redacted, keys only in Keystore-encrypted prefs. No telemetry beyond
+  NVIDIA/Fish calls. Presence status UI must derive from real system checks, not stored booleans.
+- Every access revoke must degrade gracefully: affected tools vanish/refuse with a plain explanation; no crashes
+  or false claims.
+
+### On-device facts to verify when Phase 5-8 are built (TECNO KL7, Android 14, HiOS; adb serial 13016374BW000173)
+
+1. `RoleManager.isRoleAvailable(ROLE_HOME/ROLE_ASSISTANT)` and whether both prompts work; can Blizi hold both at
+   once; does pressing Home / assist gesture actually land on Blizi; stock launcher/assistant restore works.
+2. Whether enabling Accessibility / Notification access for the adb-installed debug build shows "Restricted
+   setting" and needs "Allow restricted settings"; screenshot capability works; which settings screens/tiles are
+   automatable and read back reliably.
+3. `WRITE_SETTINGS` (brightness/timeout/auto-rotate) acceptance; DND access; AppOps.
+4. BOOT_COMPLETED / LOCKED_BOOT_COMPLETED behavior with and without a secure lock, and FGS start at boot;
+   whether HiOS auto-start/battery settings exist and what they are called; behavior after Task Manager stop and
+   force-stop.
+5. Whether the assistant role + VoiceInteractionService keeps the process alive; does keyguard assist launch
+   Blizi; background activity launch from wake word works or needs visible overlay; microphone FGS behavior in
+   background/boot; whether "Hey Blizi" works with screen off/locked, battery cost, green mic indicator.
+6. Cold-start Keystore decryption again after reboot/unlock (still Phase 1/2 pending check).
+
+### Research sources checked (2026-12-25, developer.android.com unless noted)
+
+- `reference/android/app/role/RoleManager` (roles 29+, request intent + user consent, isRoleAvailable/isRoleHeld)
+- `reference/androidx/core/role/RoleManagerCompat` (HOME qualification; ASSISTANT = VoiceInteractionService or
+  ACTION_ASSIST)
+- `reference/android/service/voice/VoiceInteractionService` (current global voice interactor kept always running
+  by the system; session UI should be separate/lighter service)
+- `develop/background-work/services/fgs/service-types` (types, permissions, prerequisites, boot restrictions)
+- `about/versions/15/behavior-changes-15` (BOOT_COMPLETED FGS limits, SAW FGS exemption, DND AutomaticZenRule)
+- `develop/background-work/services/fgs/restrictions-bg-start` (background FGS starts, while-in-use exemptions)
+- `about/versions/13/behavior-changes-13` + `reference/android/bluetooth/BluetoothAdapter` (BT enable/disable
+  always false for target 33+ except DO/PO/system)
+- `reference/android/net/wifi/WifiManager` (setWifiEnabled not allowed for target Q+ except DO/PO/system)
+- `reference/android/telephony/TelephonyManager` (setDataEnabled requires MODIFY_PHONE_STATE/carrier privileges)
+- `reference/android/provider/Settings.Panel` (internet, WiFi, NFC, volume panels)
+- `reference/android/provider/Settings` + `Manifest.permission` (WRITE_SETTINGS user grant; WRITE_SECURE_SETTINGS
+  not for third-party apps; battery optimization actions; app details intent)
+- `reference/android/app/admin/DevicePolicyManager` (setGlobalSetting allowlist is tiny; e.g. WIFI_ON/BT_ON no
+  effect; DO only) + source.android.com/docs/devices/admin (device owner requires unprovisioned/factory reset)
+- `privacy-and-security/direct-boot` (credential- vs device-encrypted storage, LOCKED_BOOT_COMPLETED)
+- `reference/android/accessibilityservice/AccessibilityService` (dispatchGesture, takeScreenshot + canTakeScreenshot
+  metadata, global actions incl. lock screen; querying active window capability)
+- `reference/android/service/notification/NotificationListenerService` (binding, active notifications,
+  cancel/snooze)
+- `guide/components/activities/background-starts` (BAL exceptions and hardening)
+- Not verifiable from host: OEM role availability/restricted settings/hotword/boot FGS behavior - device tests.
+
 ## Verified (host, 2026-12-25; no phone involved)
 
 - `:core:common:test` — **24/24 pass**: `SecretRedactorTest` 11, `OrbDynamicsTest` 13 (cycle order, distinct dial
@@ -224,8 +423,9 @@ looks calm rather than jittery.
   user's NVIDIA key, Fish Audio key and voice model ID saved in Keystore-encrypted prefs are preserved). The agent
   has not launched 0.2.0; the user is testing it. If adb shows `offline`, unlock the phone and accept the USB
   debugging prompt. `adb devices -l` must show `13016374BW000173 device` before any device work.
-- **Git**: `main` has Phase 1 at `d6355fe`, Phase 2 code at `6cb38af`, plus a small HANDOFF-only commit recording
-  the install. `artifacts/`
+- **Git**: `main` has Phase 1 at `d6355fe`, Phase 2 code at `6cb38af`, then docs commits for the install record
+  and the 2026-12-25 system-presence plan revision (`BLIZI_BUILD_PROMPT.md` + this file; no code/build changes).
+  Working tree should be clean; 0.2.0 APK stays `app/build/outputs/apk/debug/app-debug.apk` (12,526,914 bytes). `artifacts/`
   (screenshots, layer previews, tools, `ui.ps1`) and `local.properties` are git-ignored and NOT committed.
   Tracked Phase 2 additions: `feature/interface/**` (5 Kotlin files, `build.gradle.kts`, 3 PNG layers),
   `core/common/.../BliziMode.kt`, `OrbDynamics.kt`, `OrbDynamicsTest.kt`, plus edits to app/common/settings/gradle files.
@@ -247,5 +447,11 @@ looks calm rather than jittery.
 4. Fix anything the real screen reveals (visual tuning, gesture/scroll conflict, performance) and re-run
    host tests + `:app:lintDebug`. Update this file with the real device results (tested vs untested, honestly).
 5. Report Phase 2 results to the user with the phone screenshot, then **wait for explicit OK before Phase 3**.
-6. Phase 3 preview: real text chat with the NVIDIA brain, replacing the disabled composer; re-check the NVIDIA
-   test model choice (Phase 1 research: `z-ai/glm-5.3-flash` was alive) and the Fish 401/Wi-Fi connectivity issues.
+6. Phase 3 preview (per revised plan in `BLIZI_BUILD_PROMPT.md` sections 6-9): real text chat with the NVIDIA brain
+   and personality, replacing the disabled composer; no phone actions yet. Re-check the NVIDIA test model choice
+   (Phase 1 research: `z-ai/glm-5.3-flash` was alive) and the Fish 401/Wi-Fi connectivity issues.
+7. Phase 4 voice -> Phase 5 tools (official system controls/panels) -> Phase 6 Accessibility screen control ->
+   Phase 7 "Blizi is the phone" (Home + Digital Assistant roles, persistent FGS, boot, onboarding) -> Phase 8 wake
+   word -> Phase 9 memory -> Phase 10 hardening. The system-presence plan above is **plan only**; nothing from
+   Phases 5-10 is implemented yet. Each phase still needs its own approval, on-device tests and commit, and the
+   no-root limits must be reported honestly rather than worked around with hidden APIs/root.
