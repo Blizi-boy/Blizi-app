@@ -2,13 +2,19 @@ package ai.blizi.feature.voice
 
 import ai.blizi.core.common.log.ConnectionResult
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -35,11 +41,11 @@ class FishAudioApiTest {
         server.shutdown()
     }
 
-    private fun api(): FishAudioApi = FishAudioApi(
+    private fun api(callTimeoutMillis: Long = 4_000): FishAudioApi = FishAudioApi(
         client = OkHttpClient.Builder()
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.SECONDS)
-            .callTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
             .build(),
         baseUrl = server.url("/").toString(),
     )
@@ -231,7 +237,7 @@ class FishAudioApiTest {
     // ---- speech (POST /v1/tts) --------------------------------------------------------------
 
     @Test
-    fun `synthesize posts the documented request and returns raw PCM`() = runTest {
+    fun `defaults to s3-pro and balanced and returns raw PCM`() = runTest {
         val pcm = ByteArray(480) { (it % 64).toByte() }
         server.enqueue(audioResponse(pcm))
 
@@ -246,7 +252,7 @@ class FishAudioApiTest {
         assertEquals("POST", request.method)
         assertEquals("/v1/tts", request.path)
         assertEquals("Bearer $testKey", request.getHeader("Authorization"))
-        assertEquals("s3-pro-free", request.getHeader("model"))
+        assertEquals("s3-pro", request.getHeader("model"))
         assertEquals("audio/pcm", request.getHeader("Accept"))
         assertTrue(request.getHeader("Content-Type")!!.startsWith("application/json"))
 
@@ -255,7 +261,119 @@ class FishAudioApiTest {
         assertEquals(voiceId, body["reference_id"]!!.jsonPrimitive.content)
         assertEquals("pcm", body["format"]!!.jsonPrimitive.content)
         assertEquals(24000, body["sample_rate"]!!.jsonPrimitive.content.toInt())
-        assertEquals("normal", body["latency"]!!.jsonPrimitive.content)
+        assertEquals("balanced", body["latency"]!!.jsonPrimitive.content)
+        assertEquals("s3-pro", FishAudioApi.DEFAULT_TTS_MODEL)
+        assertEquals("balanced", FishAudioApi.DEFAULT_TTS_LATENCY)
+    }
+
+    @Test
+    fun `fallback follows model order and stops on valid audio`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(402))
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(429))
+        val pcm = byteArrayOf(1, 2, 3, 4)
+        server.enqueue(audioResponse(pcm))
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        assertArrayEquals(pcm, (result as FishSpeechResult.Audio).pcm)
+        assertEquals(
+            listOf("s3-pro", "s2.1-pro", "s2.1-pro-free", "s3-pro-free"),
+            (1..4).map { server.takeRequest().getHeader("model") },
+        )
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `401 stops fallback immediately and never leaks the key`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"message":"Invalid $testKey"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Failure)
+        assertFalse((result as FishSpeechResult.Failure).reason.contains(testKey))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `403 stops fallback immediately`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"Missing scope"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Failure)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `5xx and empty audio trigger fallback`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(audioResponse(ByteArray(0)))
+        val pcm = byteArrayOf(1, 2)
+        server.enqueue(audioResponse(pcm))
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        assertArrayEquals(pcm, (result as FishSpeechResult.Audio).pcm)
+        assertEquals(
+            listOf("s3-pro", "s2.1-pro", "s2.1-pro-free"),
+            (1..3).map { server.takeRequest().getHeader("model") },
+        )
+    }
+
+    @Test
+    fun `network timeout triggers fallback`() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val pcm = byteArrayOf(1, 2)
+        server.enqueue(audioResponse(pcm))
+
+        val result = api(callTimeoutMillis = 100).synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        assertArrayEquals(pcm, (result as FishSpeechResult.Audio).pcm)
+        assertEquals("s3-pro", server.takeRequest().getHeader("model"))
+        assertEquals("s2.1-pro", server.takeRequest().getHeader("model"))
+    }
+
+    @Test
+    fun `all model failures return a safe failure`() = runTest {
+        repeat(4) {
+            server.enqueue(
+                MockResponse().setResponseCode(402)
+                    .setBody("""{"message":"Payment limited; key=$testKey"}"""),
+            )
+        }
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Failure)
+        result as FishSpeechResult.Failure
+        assertTrue(result.reason.contains("any available TTS model"))
+        assertFalse(result.reason.contains(testKey))
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `custom model remains supported without duplicate fallback attempts`() = runTest {
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(402)) }
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
+        val customApi = FishAudioApi(
+            client = OkHttpClient.Builder().callTimeout(4, TimeUnit.SECONDS).build(),
+            baseUrl = server.url("/").toString(),
+            ttsModel = "s2.1-pro",
+        )
+
+        val result = customApi.synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        assertEquals(
+            listOf("s2.1-pro", "s3-pro", "s2.1-pro-free", "s3-pro-free"),
+            (1..4).map { server.takeRequest().getHeader("model") },
+        )
     }
 
     @Test
@@ -338,16 +456,27 @@ class FishAudioApiTest {
     }
 
     @Test
-    fun `synthesize 402 is a payment failure`() = runTest {
+    fun `synthesize 402 triggers fallback`() = runTest {
         server.enqueue(MockResponse().setResponseCode(402).setBody("""{"status":402,"message":"Insufficient balance"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
 
         val result = api().synthesize(testKey, voiceId, "Hello")
 
-        assertTrue(result is FishSpeechResult.Failure)
-        result as FishSpeechResult.Failure
-        assertEquals(FishSpeechResult.Failure.Kind.PAYMENT, result.kind)
-        assertTrue(result.reason.contains("credit or spend limit"))
-        assertTrue(result.reason.contains("Insufficient balance"))
+        assertTrue(result is FishSpeechResult.Audio)
+        assertEquals("s3-pro", server.takeRequest().getHeader("model"))
+        assertEquals("s2.1-pro", server.takeRequest().getHeader("model"))
+    }
+
+    @Test
+    fun `synthesize 404 triggers fallback`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"status":404,"message":"Model unavailable"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
+
+        val result = api().synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        assertEquals("s3-pro", server.takeRequest().getHeader("model"))
+        assertEquals("s2.1-pro", server.takeRequest().getHeader("model"))
     }
 
     @Test
@@ -367,39 +496,45 @@ class FishAudioApiTest {
     }
 
     @Test
-    fun `synthesize 429 is rate limiting`() = runTest {
+    fun `synthesize 429 triggers fallback`() = runTest {
         server.enqueue(MockResponse().setResponseCode(429).setBody("""{"status":429,"message":"Too many requests"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
 
         val result = api().synthesize(testKey, voiceId, "Hello")
 
-        assertTrue(result is FishSpeechResult.Failure)
-        assertEquals(FishSpeechResult.Failure.Kind.RATE_LIMITED, (result as FishSpeechResult.Failure).kind)
+        assertTrue(result is FishSpeechResult.Audio)
+        assertEquals("s3-pro", server.takeRequest().getHeader("model"))
+        assertEquals("s2.1-pro", server.takeRequest().getHeader("model"))
     }
 
     @Test
-    fun `synthesize 503 is a service failure`() = runTest {
+    fun `synthesize 503 triggers fallback`() = runTest {
         server.enqueue(MockResponse().setResponseCode(503).setBody("""{"status":503,"message":"Busy"}"""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
 
         val result = api().synthesize(testKey, voiceId, "Hello")
 
-        assertTrue(result is FishSpeechResult.Failure)
-        assertEquals(FishSpeechResult.Failure.Kind.SERVICE, (result as FishSpeechResult.Failure).kind)
-        assertTrue(result.reason.contains("HTTP 503"))
+        assertTrue(result is FishSpeechResult.Audio)
+        assertEquals("s3-pro", server.takeRequest().getHeader("model"))
+        assertEquals("s2.1-pro", server.takeRequest().getHeader("model"))
     }
 
     @Test
-    fun `synthesize rejects a text response and empty audio`() = runTest {
+    fun `synthesize falls back from text and empty audio responses`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody("""{"message":"oops"}"""))
         server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "audio/pcm").setBody(""))
+        server.enqueue(audioResponse(byteArrayOf(1, 2)))
+        server.enqueue(audioResponse(ByteArray(0)))
+        val pcm = byteArrayOf(3, 4)
+        server.enqueue(audioResponse(pcm))
 
-        val wrongType = api().synthesize(testKey, voiceId, "Hello")
-        assertTrue(wrongType is FishSpeechResult.Failure)
-        assertEquals(FishSpeechResult.Failure.Kind.OTHER, (wrongType as FishSpeechResult.Failure).kind)
-        assertTrue(wrongType.reason.contains("text instead of speech audio"))
+        val textResponse = api().synthesize(testKey, voiceId, "Hello")
+        assertTrue(textResponse is FishSpeechResult.Audio)
+        assertArrayEquals(byteArrayOf(1, 2), (textResponse as FishSpeechResult.Audio).pcm)
 
-        val empty = api().synthesize(testKey, voiceId, "Hello")
-        assertTrue(empty is FishSpeechResult.Failure)
-        assertEquals(FishSpeechResult.Failure.Kind.EMPTY_AUDIO, (empty as FishSpeechResult.Failure).kind)
+        val emptyResponse = api().synthesize(testKey, voiceId, "Hello")
+        assertTrue(emptyResponse is FishSpeechResult.Audio)
+        assertArrayEquals(pcm, (emptyResponse as FishSpeechResult.Audio).pcm)
     }
 
     @Test
@@ -411,7 +546,22 @@ class FishAudioApiTest {
         assertTrue(result is FishSpeechResult.Failure)
         result as FishSpeechResult.Failure
         assertEquals(FishSpeechResult.Failure.Kind.NETWORK, result.kind)
-        assertTrue(result.reason.startsWith("Could not reach Fish Audio"))
+        assertTrue(result.reason.contains("Could not reach Fish Audio"))
         assertFalse(result.reason.contains(testKey))
+    }
+
+    @Test
+    fun `coroutine cancellation cancels the outstanding request`() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            api().synthesize(testKey, voiceId, "Hello")
+        }
+
+        val request = withContext(Dispatchers.IO) { server.takeRequest(1, TimeUnit.SECONDS) }
+        assertTrue(request != null)
+        job.cancelAndJoin()
+
+        assertTrue(job.isCancelled)
+        assertEquals(1, server.requestCount)
     }
 }
