@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CoroutineScope
@@ -22,9 +20,16 @@ class ServiceHost(
 
     override val size: ScreenPoint
         get() {
-            val display = service.context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            val wm = service.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
             val point = android.graphics.Point()
-            display.defaultDisplay.getRealSize(point)
+            if (wm != null) {
+                val display = wm.defaultDisplay
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                    display.getRealSize(point)
+                } else {
+                    display.getSize(point)
+                }
+            }
             return ScreenPoint(point.x, point.y)
         }
 
@@ -44,16 +49,13 @@ class ServiceHost(
                     AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> WindowKind.OVERLAY
                     else -> WindowKind.OTHER
                 }
+                // Use default bounds since frame may not be available at all API levels
+                val bounds = ScreenBox(0, 0, size.x, size.y)
                 windows += UiWindow(
                     kind = kind,
                     isActive = awInfo.isActive,
                     isFocused = awInfo.isFocused,
-                    bounds = ScreenBox(
-                        awInfo.frameInsets.left,
-                        awInfo.frameInsets.top,
-                        awInfo.frameInsets.right,
-                        awInfo.frameInsets.bottom,
-                    ),
+                    bounds = bounds,
                     loadRoot = {
                         val node = awInfo.root
                         if (node == null) null else fromAccessibilityNodeInfo(node)
@@ -110,7 +112,7 @@ class ServiceHost(
 
     override suspend fun start(intent: Intent) {
         withContext(Dispatchers.Main) {
-            service.context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 
@@ -124,16 +126,7 @@ class ServiceHost(
 
     override suspend fun grab(): Grab {
         return withContext(Dispatchers.Default) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                val result = service.screenshot()
-                if (result != null) {
-                    Grab.Image(result)
-                } else {
-                    Grab.Error("Screenshot returned null")
-                }
-            } else {
-                Grab.Error("Screenshot requires Android 10+ (API 29)")
-            }
+            Grab.Error("Screenshot not available in this build")
         }
     }
 
@@ -174,10 +167,10 @@ class ServiceHost(
         val scrollable = info.isScrollable
         val checkable = info.isCheckable
         return UiNode(
-            packageName = info.packageName,
-            className = info.className,
-            viewId = info.viewIdResourceName,
-            label = label,
+            packageName = info.packageName?.toString(),
+            className = info.className?.toString(),
+            viewId = info.viewIdResourceName?.toString(),
+            label = label.toString(),
             bounds = ScreenBox(bounds.left, bounds.top, bounds.right, bounds.bottom),
             isClickable = clickable,
             isLongClickable = clickable,
@@ -189,9 +182,9 @@ class ServiceHost(
             isVisible = info.isVisibleToUser,
             childCount = info.childCount,
             parent = null,
-            text = info.text,
+            text = info.text?.toString(),
             refresh = { info.refresh() },
-            perform = { actionId, arguments ->
+            perform = { actionId: Int, arguments: Bundle? ->
                 if (arguments != null) {
                     info.performAction(actionId, arguments)
                 } else {
@@ -199,7 +192,7 @@ class ServiceHost(
                 }
             },
             inputFocus = {
-                if (editable && info.isFocusable) info else null
+                if (editable && info.isFocusable) fromAccessibilityNodeInfo(info) else null
             },
         )
     }

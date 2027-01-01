@@ -63,7 +63,7 @@ class PhoneUseSession {
         return emptyList()
     }
 
-    fun <T> withOverlayHidden(block: () -> T): T {
+    suspend fun <T> withOverlayHidden(block: suspend () -> T): T {
         return block()
     }
 }

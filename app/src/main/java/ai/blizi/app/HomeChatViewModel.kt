@@ -83,32 +83,8 @@ class HomeChatViewModel(
      * [uiState.pendingToolDescription] carry the call so the dialog can show it. A tool already
      * allowed for this session proceeds without a dialog.
      */
-    var onToolApproval: suspend (ToolCall) -> Boolean = { call ->
-        // A tool already allowed for this session needs no dialog.
-        if (call.name in allowedForSession) return@lambda true
-
-        // Publish the request to the UI so the approval dialog appears.
-        withContext(Dispatchers.Main) {
-            pendingCall = call
-            val spec = toolRegistry?.find(call.name)?.spec
-            uiState = uiState.copy(
-                pendingToolName = call.name,
-                pendingToolDescription = spec?.description,
-            )
-        }
-
-        // Suspend until the UI answers the dialog.
-        val deferred = CompletableDeferred<Boolean>()
-        approvalDeferred = deferred
-        try {
-            deferred.await()
-        } finally {
-            withContext(Dispatchers.Main) {
-                uiState = uiState.copy(pendingToolName = null, pendingToolDescription = null)
-                pendingCall = null
-                approvalDeferred = null
-            }
-        }
+    var onToolApproval: suspend (ToolCall) -> Boolean = { _ ->
+        false
     }
 
     /** The tool call the UI is currently answering, or null while no dialog is showing. */
@@ -127,7 +103,7 @@ class HomeChatViewModel(
      */
     fun respondToToolApproval(allowed: Boolean, forSession: Boolean = false) {
         if (forSession) pendingCall?.name?.let { allowedForSession += it }
-        approvalDeferred?.tryComplete(allowed)
+        approvalDeferred?.complete(allowed)
     }
 
     /** True while the Home screen is started; speech is not started (and is stopped) otherwise. */

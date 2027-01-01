@@ -201,7 +201,7 @@ object ScreenTree {
         val full = rect
         val clipped = Rect(rect).apply { intersect(node.bounds.toRect()) }
         if (clipped.isEmpty()) return
-        callback(node, full, ScreenBox(clipped.left, clipped.top, clipped.right, clipped.bottom))
+        callback(node, full, clipped)
         // Children would be walked here via node.childCount, but UiNode doesn't expose children directly.
         // In the MD3-Agent, children come from AccessibilityNodeInfo.getChildCount/getChild.
         // For Blizi's port, children are expected to be pre-flattened or accessed via UiNode structure.

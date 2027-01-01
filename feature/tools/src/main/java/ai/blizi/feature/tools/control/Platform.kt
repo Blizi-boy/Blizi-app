@@ -24,7 +24,11 @@ object InstalledApps {
         val infos = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
         return infos.mapNotNull { info ->
             val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = packageManager.getApplicationLabel(info.applicationInfo).toString()
+            val label = try {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
+            } catch (e: Exception) {
+                packageName
+            }
             val component = android.content.ComponentName(packageName, info.activityInfo.name)
             LaunchableApp(packageName, label, component, info.activityInfo.launchMode)
         }.sortedBy { it.label.lowercase() }
@@ -96,7 +100,7 @@ object AppCopies {
 
     fun flags(launchMode: Int): Int = when (launchMode) {
         1 -> Intent.FLAG_ACTIVITY_SINGLE_TOP
-        2 -> Intent.FLAG_ACTIVITY_SINGLE_TASK
+        2 -> 0x00020000 // Intent.FLAG_ACTIVITY_SINGLE_TASK
         else -> Intent.FLAG_ACTIVITY_NEW_TASK
     }
 

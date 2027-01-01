@@ -12,7 +12,6 @@ import ai.blizi.feature.brain.NvidiaApi
 import ai.blizi.feature.tools.ToolRegistry
 import ai.blizi.feature.voice.FishAudioApi
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Divider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -25,11 +24,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,11 +39,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,7 +52,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -349,7 +350,7 @@ private fun ToolsCard(
             tools.forEachIndexed { index, tool ->
                 ToolRow(tool = tool, onPermissionChange = onPermissionChange)
                 if (index < tools.lastIndex) {
-                    Divider(modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.fillMaxWidth().height(4.dp))
                 }
             }
         }
@@ -428,10 +429,14 @@ private fun ToolPermissionSegment(
     label: String,
     onClick: () -> Unit,
 ) {
-    SegmentedButton(
-        selected = selected,
+    Button(
         onClick = onClick,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxWidth(),
+        enabled = true,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
     ) {
         Text(text = label, style = MaterialTheme.typography.labelMedium)
     }

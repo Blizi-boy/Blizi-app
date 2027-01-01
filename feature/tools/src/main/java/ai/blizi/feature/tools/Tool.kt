@@ -90,6 +90,7 @@ data class ToolOutcome(
     val content: String,
     val isError: Boolean = false,
     val isDenied: Boolean = false,
+    val attachments: List<Any?> = emptyList(),
 ) {
     companion object {
         fun error(message: String) = ToolOutcome(message, isError = true)

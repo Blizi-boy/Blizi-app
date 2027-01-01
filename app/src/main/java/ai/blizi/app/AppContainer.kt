@@ -55,11 +55,11 @@ class AppContainer(context: Context) {
     }
 
     /** Holds the AccessibilityService instance and lifecycle. */
-    val serviceHolder: ServiceHolder by lazy { ServiceHolder(appContext) }
+    val phoneScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val serviceHolder: ServiceHolder by lazy { ServiceHolder(phoneScope) }
 
     /** Phone control orchestrator backed by BliziAccessibilityService. */
     val phoneControl: PhoneControl by lazy {
-        val phoneScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         PhoneControl(appContext, phoneScope, serviceHolder)
     }
     /** Tool registry: built-in + connected tools, permission-aware execution. */

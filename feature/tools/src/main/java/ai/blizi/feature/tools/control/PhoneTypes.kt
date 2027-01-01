@@ -70,7 +70,7 @@ data class UiNode(
     /** Refresh this node from the live accessibility tree; true if the node may have changed. */
     val refresh: () -> Boolean = { false },
     /** Perform an accessibility action on this node. Returns true if the action was dispatched. */
-    val perform: (actionId: Int, arguments: Bundle? = null) -> Boolean = { _, _ -> false },
+    val perform: (actionId: Int, arguments: Bundle?) -> Boolean = { _, _ -> false },
     /** Focus this node if it's editable. */
     val inputFocus: () -> UiNode? = { null },
 )
@@ -174,18 +174,30 @@ interface InputInjector {
 /** Direction of a swipe/scroll gesture. */
 enum class SwipeDirection(
     val key: String,
-    val opposite: SwipeDirection,
     val revealed: String,
     val isDiagonal: Boolean,
 ) {
-    UP("up", DOWN, "content below", false),
-    DOWN("down", UP, "content above", false),
-    LEFT("left", RIGHT, "content to the right", false),
-    RIGHT("right", LEFT, "content to the left", false),
-    UP_LEFT("up_left", DOWN_RIGHT, "content down-right", true),
-    UP_RIGHT("up_right", DOWN_LEFT, "content down-left", true),
-    DOWN_LEFT("down_left", UP_RIGHT, "content up-right", true),
-    DOWN_RIGHT("down_right", UP_LEFT, "content up-left", true);
+    UP("up", "content below", false),
+    DOWN("down", "content above", false),
+    LEFT("left", "content to the right", false),
+    RIGHT("right", "content to the left", false),
+    UP_LEFT("up_left", "content down-right", true),
+    UP_RIGHT("up_right", "content down-left", true),
+    DOWN_LEFT("down_left", "content up-right", true),
+    DOWN_RIGHT("down_right", "content up-left", true);
+
+    val opposite: SwipeDirection by lazy {
+        when (this) {
+            UP -> DOWN
+            DOWN -> UP
+            LEFT -> RIGHT
+            RIGHT -> LEFT
+            UP_LEFT -> DOWN_RIGHT
+            UP_RIGHT -> DOWN_LEFT
+            DOWN_LEFT -> UP_RIGHT
+            DOWN_RIGHT -> UP_LEFT
+        }
+    }
 }
 
 /** A planned swipe gesture. */
