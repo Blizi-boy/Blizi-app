@@ -1,5 +1,10 @@
 package ai.blizi.feature.orb
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import ai.blizi.core.common.BliziInfo
 import ai.blizi.core.common.BliziMode
 import ai.blizi.core.ui.theme.BliziPalette
@@ -46,14 +51,21 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -63,19 +75,28 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 
 // Item slots at the top of the scrolling column before the conversation/panel starts
 // (the orb is fixed above the list, outside the scrolling area).
@@ -158,6 +179,91 @@ fun BliziInterfaceScreen(
         }
     }
 
+    val haptic = LocalHapticFeedback.current
+    // Light tick when live voice listening begins (state previews stay silent).
+    LaunchedEffect(liveListening) {
+        if (liveListening) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    // Real typing tracking from the composer: the face gaze follows the caret while the user
+    // types and relaxes back after 1.8s of inactivity or when the field loses focus.
+    var isTyping by remember { mutableStateOf(false) }
+    var composerFocused by remember { mutableStateOf(false) }
+    var caret by remember { mutableIntStateOf(0) }
+    var typingActivity by remember { mutableIntStateOf(0) }
+    LaunchedEffect(typingActivity) {
+        if (isTyping) {
+            delay(1_800L)
+            isTyping = false
+        }
+    }
+    val typingLookAt = remember(caret) {
+        val progress = (caret / 34f).coerceIn(0f, 1f)
+        Offset(-0.78f + progress * 1.56f, 0.78f)
+    }
+
+    // Optional idle-only gaze nudge from device tilt. Registered only while resumed and
+    // unregistered on pause/dispose; ignored unless idle, unfocused and not typing.
+    var tiltGaze by remember { mutableStateOf(Offset.Zero) }
+    val sensorActive by rememberUpdatedState(
+        mode == BliziMode.IDLE && !isPreview && !isTyping && !composerFocused,
+    )
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (!sensorActive) {
+                    if (tiltGaze != Offset.Zero) tiltGaze = Offset.Zero
+                    return
+                }
+                val g = SensorManager.GRAVITY_EARTH
+                val targetX = (-event.values[0] / g * 0.45f).coerceIn(-0.45f, 0.45f)
+                val targetY = (-event.values[1] / g * 0.45f).coerceIn(-0.45f, 0.45f)
+                // Low-pass filter so the gaze drifts smoothly instead of jittering.
+                tiltGaze = Offset(
+                    (tiltGaze.x * 0.85f + targetX * 0.15f).coerceIn(-0.45f, 0.45f),
+                    (tiltGaze.y * 0.85f + targetY * 0.15f).coerceIn(-0.45f, 0.45f),
+                )
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> if (accelerometer != null) {
+                    sensorManager?.registerListener(
+                        listener,
+                        accelerometer,
+                        SensorManager.SENSOR_DELAY_UI,
+                    )
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    sensorManager?.unregisterListener(listener)
+                    tiltGaze = Offset.Zero
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (accelerometer != null &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        ) {
+            sensorManager?.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            sensorManager?.unregisterListener(listener)
+        }
+    }
+
+    val restingGaze = if (mode == BliziMode.IDLE && !isPreview) tiltGaze else Offset.Zero
+    val lookAt = if (isTyping) typingLookAt else restingGaze
+
     // Keep the newest message in view as the thread grows, the state panel in view while
     // previewing, and the top of the page when a conversation is cleared. The orb is fixed
     // at the top of the screen outside the scrolling area, so it is always visible; when
@@ -219,6 +325,8 @@ fun BliziInterfaceScreen(
                 voiceFeatures = voiceFeatures,
                 setup = setup,
                 onOrbTap = onOrbTap,
+                lookAt = lookAt,
+                isTyping = isTyping,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(300.dp)  // fixed size per Phase 2 spec; matches reference photo proportion
@@ -288,6 +396,15 @@ fun BliziInterfaceScreen(
             ComposerBar(
                 input = chat.input,
                 onInputChange = onInputChange,
+                onTyping = { newCaret ->
+                    caret = newCaret
+                    isTyping = true
+                    typingActivity++
+                },
+                onFocusChange = { focused ->
+                    composerFocused = focused
+                    if (!focused) isTyping = false
+                },
                 onSend = submit,
                 hasNvidiaKey = setup.hasNvidiaKey,
                 isSending = chat.isSending,
@@ -801,11 +918,23 @@ private fun ComposerBar(
     isListening: Boolean,
     canSend: Boolean,
     onMicTap: () -> Unit,
+    onTyping: (caret: Int) -> Unit = {},
+    onFocusChange: (Boolean) -> Unit = {},
 ) {
     val fieldShape = RoundedCornerShape(2.dp)
     val focusRequester = remember { FocusRequester() }
     val fieldInteraction = remember { MutableInteractionSource() }
     val fieldEnabled = hasNvidiaKey && !isListening
+    // TextFieldValue keeps the caret position locally so the orb face can follow typing.
+    // The text itself stays hoisted: chat.input is the single source of truth.
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(input, selection = TextRange(input.length)))
+    }
+    LaunchedEffect(input) {
+        if (fieldValue.text != input) {
+            fieldValue = TextFieldValue(input, selection = TextRange(input.length))
+        }
+    }
     val micEnabled = hasNvidiaKey && !isSending
     val micBg = when {
         isListening -> Color(0xFF2B1418)
@@ -856,8 +985,13 @@ private fun ComposerBar(
                 MicGlyph(tint = micTint, modifier = Modifier.size(20.dp))
             }
             BasicTextField(
-                value = input,
-                onValueChange = onInputChange,
+                value = fieldValue,
+                onValueChange = { updated ->
+                    val textChanged = updated.text != input
+                    fieldValue = updated
+                    if (textChanged) onInputChange(updated.text)
+                    onTyping(updated.selection.end)
+                },
                 enabled = fieldEnabled,
                 singleLine = true,
                 textStyle = TextStyle(
@@ -871,7 +1005,8 @@ private fun ComposerBar(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .focusRequester(focusRequester),
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { onFocusChange(it.isFocused) },
                 decorationBox = { innerTextField ->
                     Box(
                         modifier = Modifier
@@ -898,7 +1033,7 @@ private fun ComposerBar(
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (input.isEmpty()) {
+                        if (fieldValue.text.isEmpty()) {
                             Text(
                                 text = when {
                                     isListening -> "Listening…"

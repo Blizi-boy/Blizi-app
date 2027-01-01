@@ -57,10 +57,12 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -101,6 +103,8 @@ fun OrbHero(
     setup: InterfaceSetup,
     onOrbTap: () -> Unit,
     voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures = { ai.blizi.feature.voice.VoiceFeatures.ZERO },
+    lookAt: Offset = Offset.Zero,
+    isTyping: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val visuals = remember(mode) { modeVisuals(mode) }
@@ -261,6 +265,8 @@ fun OrbHero(
                         visuals = visuals,
                         onTap = onOrbTap,
                         voiceFeatures = voiceFeatures,
+                        lookAt = lookAt,
+                        isTyping = isTyping,
                     )
                 }
 
@@ -331,6 +337,8 @@ private fun OrbWithGestures(
     visuals: ModeVisuals,
     onTap: () -> Unit,
     voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures = { ai.blizi.feature.voice.VoiceFeatures.ZERO },
+    lookAt: Offset = Offset.Zero,
+    isTyping: Boolean = false,
 ) {
     val dialPainter = painterResource(R.drawable.blizi_orb_dial)
     val arcsPainter = painterResource(R.drawable.blizi_orb_arcs)
@@ -341,6 +349,14 @@ private fun OrbWithGestures(
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentTap = rememberUpdatedState(onTap)
     val currentMode = rememberUpdatedState(mode)
+    val haptic = LocalHapticFeedback.current
+    val currentHaptic = rememberUpdatedState(haptic)
+    // Single tap entry point for both the orb gesture handler and the face's own click:
+    // a light tick plus the caller's tap action (which also drives the face's squint).
+    val performTap: () -> Unit = {
+        currentHaptic.value.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        currentTap.value()
+    }
     val settleJob = remember { mutableStateOf<Job?>(null) }
     val description = remember(mode, isPreview) {
         if (isPreview) {
@@ -383,7 +399,7 @@ private fun OrbWithGestures(
                 contentDescription = description
                 role = Role.Button
                 onClick(label = tapLabel) {
-                    currentTap.value()
+                    performTap()
                     true
                 }
             }
@@ -398,7 +414,7 @@ private fun OrbWithGestures(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 if (!dragging && !change.isConsumed && total.getDistance() < viewConfiguration.touchSlop) {
-                                    currentTap.value()
+                                    performTap()
                                 }
                                 // A tap during a spring-back must not leave the orb stuck off-centre.
                                 if (dragging || parallax.value != Offset.Zero) {
@@ -500,11 +516,25 @@ private fun OrbWithGestures(
                     val scale = OrbDynamics.clusterScale(currentMode.value, t, level)
                     scaleX = scale
                     scaleY = scale
-                    alpha = layerAlpha
+                    // Dimmed so the animated face layered on top reads clearly.
+                    alpha = layerAlpha * 0.34f
                     transformOrigin = TransformOrigin.Center
                 },
             contentScale = ContentScale.Fit,
             colorFilter = colorFilter,
+        )
+
+        // Animated face overlay: blinking eyes, gaze tracking and voice-driven mouth morphing.
+        // Centered inside the orb, above the dimmed core photo and below the HUD effects layer.
+        BliziOrbFace(
+            voiceFeatures = voiceFeatures,
+            mood = mode,
+            size = orbSize * 0.44f,
+            lookAt = lookAt,
+            isTyping = isTyping,
+            isPreview = isPreview,
+            accentOverride = visuals.accent,
+            onClick = performTap,
         )
 
         // Foreground effects: state tint, scan lines, sweep, audio bars, ripples, error pulse.
@@ -521,14 +551,6 @@ private fun OrbWithGestures(
                 minDim = size.minDimension,
             )
         }
-
-        // Animated face overlay: blinking eyes, gaze tracking and voice-driven mouth morphing.
-        BliziOrbFace(
-            voiceFeatures = voiceFeatures,
-            mood = mode,
-            size = orbSize,
-            onClick = onTap,
-        )
     }
 }
 
