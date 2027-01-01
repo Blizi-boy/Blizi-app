@@ -255,7 +255,29 @@ class FishAudioApiTest {
         assertEquals(voiceId, body["reference_id"]!!.jsonPrimitive.content)
         assertEquals("pcm", body["format"]!!.jsonPrimitive.content)
         assertEquals(24000, body["sample_rate"]!!.jsonPrimitive.content.toInt())
-        assertEquals("balanced", body["latency"]!!.jsonPrimitive.content)
+        assertEquals("normal", body["latency"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `synthesize uses custom latency when provided`() = runTest {
+        val pcm = ByteArray(480) { (it % 64).toByte() }
+        server.enqueue(audioResponse(pcm))
+
+        val customApi = FishAudioApi(
+            client = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(4, TimeUnit.SECONDS)
+                .build(),
+            baseUrl = server.url("/").toString(),
+            ttsLatency = "low",
+        )
+        val result = customApi.synthesize(testKey, voiceId, "Hello")
+
+        assertTrue(result is FishSpeechResult.Audio)
+        val request = server.takeRequest()
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("low", body["latency"]!!.jsonPrimitive.content)
     }
 
     @Test

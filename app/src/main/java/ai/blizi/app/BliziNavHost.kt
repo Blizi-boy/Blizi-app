@@ -21,7 +21,8 @@ fun BliziNavHost(container: AppContainer) {
         composable(Routes.HOME) {
             HomeRoute(
                 repository = container.settingsRepository,
-                nvidiaApi = container.nvidiaApi,
+                brain = container.brain,
+                toolRegistry = container.toolRegistry,
                 fishSpeech = container.fishAudioApi,
                 speechInput = container.speechInput,
                 speaker = container.voiceSpeaker,
@@ -37,6 +38,7 @@ fun BliziNavHost(container: AppContainer) {
         composable(Routes.SETTINGS) {
             SettingsRoute(
                 repository = container.settingsRepository,
+                toolRegistry = container.toolRegistry,
                 nvidiaApi = container.nvidiaApi,
                 fishAudioApi = container.fishAudioApi,
                 log = container.log,

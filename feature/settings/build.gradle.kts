@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":core:ui"))
     implementation(project(":feature:brain"))
+    implementation(project(":feature:tools"))
     implementation(project(":feature:voice"))
 
     implementation(platform(libs.androidx.compose.bom))

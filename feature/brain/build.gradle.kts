@@ -22,6 +22,7 @@ android {
 
 dependencies {
     api(project(":core:common"))
+    api(project(":feature:tools"))
 
     api(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)

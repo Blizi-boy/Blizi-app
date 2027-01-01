@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "0.4.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -56,6 +57,7 @@ dependencies {
     implementation(project(":feature:brain"))
     implementation(project(":feature:voice"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:tools"))
     implementation(project(":feature:logs"))
     implementation(project(":feature:interface"))
 
@@ -79,4 +81,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
 }

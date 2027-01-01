@@ -1,6 +1,8 @@
 package ai.blizi.feature.brain
 
 import ai.blizi.core.common.log.ConnectionResult
+import ai.blizi.feature.tools.ToolCall
+import ai.blizi.feature.tools.ToolSpec
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -147,6 +149,150 @@ class NvidiaApi(
         } catch (e: IOException) {
             NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
         }
+    }
+
+    /**
+     * Sends a chat completion with [tools] advertised to the model. The model may respond with
+     * plain text ([NvidiaChatOutcome.Success]) or with one or more tool calls
+     * ([NvidiaChatOutcome.ToolCalls]).
+     */
+    internal suspend fun chatWithTools(
+        apiKey: String,
+        systemPrompt: String,
+        turns: List<ChatTurn>,
+        tools: List<ToolSpec>,
+        model: String = chatModel,
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS,
+    ): NvidiaChatOutcome {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            return NvidiaChatOutcome.Failure(
+                "No NVIDIA API key is saved. Add your key in Settings.",
+                NvidiaChatOutcome.Failure.Kind.AUTH,
+            )
+        }
+        val payload = buildJsonObject {
+            put("model", model)
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        },
+                    )
+                    turns.forEach { turn ->
+                        add(
+                            buildJsonObject {
+                                put("role", turn.role.wire)
+                                put("content", turn.content)
+                                if (turn.toolCalls.isNotEmpty()) {
+                                    put(
+                                        "tool_calls",
+                                        buildJsonArray {
+                                            turn.toolCalls.forEach { call ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("id", call.id)
+                                                        put("type", "function")
+                                                        put(
+                                                            "function",
+                                                            buildJsonObject {
+                                                                put("name", call.name)
+                                                                put("arguments", call.arguments)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                                if (turn.toolCallId != null && turn.role == ChatRole.TOOL) {
+                                    put("tool_call_id", turn.toolCallId)
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+            put("max_tokens", maxTokens)
+            put("temperature", DEFAULT_CHAT_TEMPERATURE)
+            put("tool_choice", "auto")
+            put("tools", buildJsonArray { tools.forEach { spec -> add(toolSpecEntry(spec)) } })
+            applyThinkingOff(model)
+            put("stream", false)
+        }.toString()
+
+        return try {
+            client.newCall(request(key, payload)).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code !in 200..299) {
+                    httpFailure(response.code, model)
+                } else {
+                    parseChatWithToolsBody(body)
+                }
+            }
+        } catch (e: IOException) {
+            NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
+        }
+    }
+
+    private fun toolSpecEntry(spec: ToolSpec) = buildJsonObject {
+        put("type", "function")
+        put(
+            "function",
+            buildJsonObject {
+                put("name", spec.name)
+                put("description", spec.description)
+                put("parameters", spec.parameters)
+            },
+        )
+    }
+
+    private fun parseChatWithToolsBody(body: String): NvidiaChatOutcome {
+        val root = try {
+            json.parseToJsonElement(body)
+        } catch (_: Exception) {
+            null
+        } as? JsonObject
+            ?: return NvidiaChatOutcome.Failure(
+                "NVIDIA sent a reply I could not read.",
+                NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY,
+            )
+        val choices = root["choices"] as? JsonArray
+            ?: return NvidiaChatOutcome.Failure(
+                "NVIDIA sent a reply I could not read.",
+                NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY,
+            )
+        val first = choices.firstOrNull() as? JsonObject
+        val message = first?.get("message") as? JsonObject
+        val content = (message?.get("content") as? JsonPrimitive)?.contentOrNull?.trim()
+
+        // Check for tool calls
+        val toolCallsArray = message?.get("tool_calls") as? JsonArray
+        if (toolCallsArray != null && toolCallsArray.isNotEmpty()) {
+            val calls = mutableListOf<ToolCall>()
+            toolCallsArray.forEach { element ->
+                val callObj = element as? JsonObject ?: return@forEach
+                val id = (callObj.get("id") as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                val function = callObj.get("function") as? JsonObject ?: return@forEach
+                val name = (function.get("name") as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                val arguments = (function.get("arguments") as? JsonPrimitive)?.contentOrNull ?: "{}"
+                calls.add(ToolCall(id = id, name = name, arguments = arguments))
+            }
+            return NvidiaChatOutcome.ToolCalls(calls)
+        }
+
+        // No tool calls — return text
+        if (content.isNullOrEmpty()) {
+            return NvidiaChatOutcome.Failure(
+                "NVIDIA returned an empty reply.",
+                NvidiaChatOutcome.Failure.Kind.EMPTY_REPLY,
+            )
+        }
+        return NvidiaChatOutcome.Success(content)
     }
 
     private fun request(key: String, payload: String): Request = Request.Builder()

@@ -68,6 +68,7 @@ class FishAudioApi(
     baseUrl: String = DEFAULT_BASE_URL,
     private val ttsModel: String = DEFAULT_TTS_MODEL,
     private val pcmSampleRate: Int = DEFAULT_PCM_SAMPLE_RATE,
+    private val ttsLatency: String = DEFAULT_TTS_LATENCY,
 ) : FishSpeechClient {
     private val root: HttpUrl = baseUrl.trimEnd('/').toHttpUrl()
     private val selfUrl: HttpUrl = root.newBuilder().addPathSegment("apikey").addPathSegment("self").build()
@@ -171,7 +172,7 @@ class FishAudioApi(
             put("reference_id", voice)
             put("format", REQUEST_FORMAT)
             put("sample_rate", pcmSampleRate)
-            put("latency", "balanced")
+            put("latency", ttsLatency)
         }.toString()
 
         val request = Request.Builder()
@@ -317,6 +318,12 @@ class FishAudioApi(
          * even on a zero-balance account. Switch to "s3-pro" for production use.
          */
         const val DEFAULT_TTS_MODEL = "s3-pro-free"
+        /**
+         * Default TTS latency preset. "normal" is used instead of "balanced" because the app does
+         * not stream audio (it waits for the full response before playback), so a preset tuned for
+         * complete-turn synthesis is preferred over one tuned for first-byte streaming.
+         */
+        const val DEFAULT_TTS_LATENCY = "normal"
         const val REQUEST_FORMAT = "pcm"
         const val DEFAULT_PCM_SAMPLE_RATE = 24000
 
@@ -327,9 +334,9 @@ class FishAudioApi(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

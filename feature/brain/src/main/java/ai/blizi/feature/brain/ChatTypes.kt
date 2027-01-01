@@ -1,12 +1,22 @@
 package ai.blizi.feature.brain
 
+import ai.blizi.feature.tools.ToolCall
+
 /** Who authored a turn of the text conversation. Only user and assistant turns go to NVIDIA. */
 enum class ChatRole(val wire: String) {
     USER("user"),
     ASSISTANT("assistant"),
+    TOOL("tool"),
 }
 
-data class ChatTurn(val role: ChatRole, val content: String)
+data class ChatTurn(
+    val role: ChatRole,
+    val content: String,
+    /** Tool calls requested by the assistant (set on ASSISTANT turns only). */
+    val toolCalls: List<ToolCall> = emptyList(),
+    /** The tool call this result corresponds to (set on TOOL turns only). */
+    val toolCallId: String? = null,
+)
 
 /** Result of asking the brain for a reply. Messages never contain credentials. */
 sealed interface ChatResult {
@@ -22,6 +32,9 @@ sealed interface ChatResult {
 /** Raw result of a single NVIDIA chat completion call, before retry/fallback decisions. */
 internal sealed interface NvidiaChatOutcome {
     data class Success(val text: String) : NvidiaChatOutcome
+
+    /** The model requested one or more tool calls instead of (or in addition to) text. */
+    data class ToolCalls(val calls: List<ToolCall>) : NvidiaChatOutcome
 
     data class Failure(val reason: String, val kind: Kind) : NvidiaChatOutcome {
         enum class Kind {

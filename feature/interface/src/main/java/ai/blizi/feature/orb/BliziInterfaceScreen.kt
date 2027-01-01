@@ -106,6 +106,9 @@ fun BliziInterfaceScreen(
     addressName: String,
     hourOfDay: Int,
     chat: ChatUiState,
+    pendingToolName: String?,
+    pendingToolDescription: String?,
+    onToolDecision: (allowed: Boolean, forSession: Boolean) -> Unit = { _, _ -> },
     onOrbTap: () -> Unit,
     onSelectMode: (BliziMode) -> Unit,
     onInputChange: (String) -> Unit,
@@ -287,6 +290,116 @@ fun BliziInterfaceScreen(
                 canSend = canSend,
                 onMicTap = onMicTap,
             )
+
+            // Tool-approval dialog: overlays everything while the AI awaits a decision on an
+            // ASK-permission tool call. Only the three buttons can resolve it; tapping the dim
+            // does nothing so an in-progress call is never left hanging.
+            if (pendingToolName != null) {
+                ToolApprovalDialog(
+                    toolName = pendingToolName,
+                    description = pendingToolDescription,
+                    onDecision = onToolDecision,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Modal approval overlay for an ASK-permission tool call. Shows the tool name and description
+ * and lets the user Allow, Deny, or Allow the tool for this session. Each button resolves the
+ * pending [onToolDecision] and the view model clears the pending state.
+ */
+@Composable
+private fun ToolApprovalDialog(
+    toolName: String,
+    description: String?,
+    onDecision: (allowed: Boolean, forSession: Boolean) -> Unit,
+) {
+    val shape = RoundedCornerShape(3.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB2000000)),
+    ) {
+        Column(
+            modifier = Modifier
+                .width(300.dp)
+                .padding(horizontal = 16.dp)
+                .align(Alignment.Center)
+                .clip(shape)
+                .background(Color(0xFF0A141C))
+                .border(1.dp, Color(0xFF1F3D4D), shape),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Blizi wants to run a tool",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFDCEBF2),
+            )
+            Text(
+                text = toolName,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = BliziPalette.Cyan,
+            )
+            if (!description.isNullOrEmpty()) {
+                Text(
+                    text = description,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = Color(0xFF9DB4BF),
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    onClick = { onDecision(false, false) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "DENY",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = Color(0xFFFF6B6B),
+                    )
+                }
+                TextButton(
+                    onClick = { onDecision(true, true) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "ALLOW FOR SESSION",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = Color(0xFF74B4CC),
+                    )
+                }
+                TextButton(
+                    onClick = { onDecision(true, false) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "ALLOW",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = BliziPalette.Cyan,
+                    )
+                }
+            }
         }
     }
 }

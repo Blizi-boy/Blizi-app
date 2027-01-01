@@ -1,5 +1,6 @@
 package ai.blizi.app
 
+import ai.blizi.core.common.settings.ToolSettings
 import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.feature.brain.BliziBrain
@@ -9,6 +10,9 @@ import ai.blizi.feature.brain.ChatTurn
 import ai.blizi.feature.orb.ChatBubble
 import ai.blizi.feature.orb.ChatSpeaker
 import ai.blizi.feature.orb.ChatUiState
+import ai.blizi.feature.tools.ToolCall
+import ai.blizi.feature.tools.ToolRegistry
+import ai.blizi.feature.tools.ToolSpec
 import ai.blizi.feature.voice.AndroidSpeakOutcome
 import ai.blizi.feature.voice.FishKeyShape
 import ai.blizi.feature.voice.FishSpeechClient
@@ -25,6 +29,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDateTime
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +58,7 @@ class HomeChatViewModel(
     private val speechInput: SpeechInput,
     private val fishSpeech: FishSpeechClient,
     private val speaker: VoiceSpeaker,
+    private val toolRegistry: ToolRegistry? = null,
     private val now: () -> LocalDateTime = { LocalDateTime.now() },
 ) : ViewModel() {
 
@@ -68,6 +74,61 @@ class HomeChatViewModel(
     private var sendJob: Job? = null
     private var speakJob: Job? = null
     private var speechSession = 0
+
+    /**
+     * Handles user approval for ASK-permission tool calls, invoked by BliziBrain's [onApprove].
+     *
+     * Suspends until the Home screen answers the approval dialog (Allow / Deny / Allow for this
+     * session) and returns the decision. While suspended, [uiState.pendingToolName] /
+     * [uiState.pendingToolDescription] carry the call so the dialog can show it. A tool already
+     * allowed for this session proceeds without a dialog.
+     */
+    var onToolApproval: suspend (ToolCall) -> Boolean = { call ->
+        // A tool already allowed for this session needs no dialog.
+        if (call.name in allowedForSession) return@lambda true
+
+        // Publish the request to the UI so the approval dialog appears.
+        withContext(Dispatchers.Main) {
+            pendingCall = call
+            val spec = toolRegistry?.find(call.name)?.spec
+            uiState = uiState.copy(
+                pendingToolName = call.name,
+                pendingToolDescription = spec?.description,
+            )
+        }
+
+        // Suspend until the UI answers the dialog.
+        val deferred = CompletableDeferred<Boolean>()
+        approvalDeferred = deferred
+        try {
+            deferred.await()
+        } finally {
+            withContext(Dispatchers.Main) {
+                uiState = uiState.copy(pendingToolName = null, pendingToolDescription = null)
+                pendingCall = null
+                approvalDeferred = null
+            }
+        }
+    }
+
+    /** The tool call the UI is currently answering, or null while no dialog is showing. */
+    private var pendingCall: ToolCall? = null
+
+    /** Tool names the user allowed for the current session (no dialog needed again). */
+    private val allowedForSession = mutableSetOf<String>()
+
+    /** Holds the deferred that [onToolApproval] suspends on until the UI answers. */
+    private var approvalDeferred: CompletableDeferred<Boolean>? = null
+
+    /**
+     * Called by the UI when the user answers the pending tool-approval dialog. Completes the
+     * suspended [onToolApproval] call with [allowed]; when [forSession] is true the tool is
+     * allowed for the rest of this session without asking again.
+     */
+    fun respondToToolApproval(allowed: Boolean, forSession: Boolean = false) {
+        if (forSession) pendingCall?.name?.let { allowedForSession += it }
+        approvalDeferred?.tryComplete(allowed)
+    }
 
     /** True while the Home screen is started; speech is not started (and is stopped) otherwise. */
     @Volatile
@@ -189,6 +250,8 @@ class HomeChatViewModel(
                     addressName = address,
                     now = at,
                     conversation = turns,
+                    toolSettings = repository.toolSettings(),
+                    onApprove = { call -> onToolApproval(call) },
                 )
             }
             // A new conversation may have been started while the call was in flight.
@@ -393,6 +456,9 @@ class HomeChatViewModel(
         sendJob = null
         cancelListening()
         stopSpeaking()
+        // A fresh conversation starts a fresh session: tools allowed "for this session" are
+        // forgotten and any pending approval dialog is cleared.
+        allowedForSession.clear()
         uiState = ChatUiState(input = uiState.input)
         if (wasBusy) {
             logInfo("Chat request or voice stopped; conversation cleared")

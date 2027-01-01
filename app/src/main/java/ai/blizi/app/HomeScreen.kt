@@ -3,8 +3,8 @@ package ai.blizi.app
 import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.feature.brain.BliziBrain
-import ai.blizi.feature.brain.NvidiaApi
 import ai.blizi.feature.orb.BliziHomeRoute
+import ai.blizi.feature.tools.ToolRegistry
 import ai.blizi.feature.orb.InterfaceSetup
 import ai.blizi.feature.voice.FishSpeechClient
 import ai.blizi.feature.voice.SpeechInput
@@ -38,7 +38,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeRoute(
     repository: SettingsRepository,
-    nvidiaApi: NvidiaApi,
+    brain: BliziBrain,
+    toolRegistry: ToolRegistry,
     fishSpeech: FishSpeechClient,
     speechInput: SpeechInput,
     speaker: VoiceSpeaker,
@@ -52,11 +53,12 @@ fun HomeRoute(
             initializer {
                 HomeChatViewModel(
                     repository = repository,
-                    brain = BliziBrain(nvidiaApi),
+                    brain = brain,
                     log = log,
                     speechInput = speechInput,
                     fishSpeech = fishSpeech,
                     speaker = speaker,
+                    toolRegistry = toolRegistry,
                 )
             }
         },
@@ -105,6 +107,10 @@ fun HomeRoute(
         onOpenLogs = onOpenLogs,
         voiceLevel = chatViewModel::currentAudioLevel,
         onMicTap = onMicTap,
+        // Answer the pending tool-approval dialog and complete the suspended onToolApproval call.
+        onToolDecision = { allowed, forSession ->
+            chatViewModel.respondToToolApproval(allowed, forSession)
+        },
         onOrbStateChanged = { mode, isPreview ->
             scope.launch {
                 log.info(

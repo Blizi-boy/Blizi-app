@@ -47,6 +47,8 @@ fun BliziHomeRoute(
     voiceLevel: () -> Float = { 0f },
     onMicTap: () -> Unit = {},
     onOrbStateChanged: (BliziMode, Boolean) -> Unit = { _, _ -> },
+    /** Invoked by the approval dialog with the user's decision on a pending tool call. */
+    onToolDecision: (allowed: Boolean, forSession: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     // -1 means "not previewing": the orb follows the real conversation and voice state.
@@ -173,6 +175,9 @@ fun BliziHomeRoute(
         addressName = addressName,
         hourOfDay = hourOfDay,
         chat = chat,
+        pendingToolName = chat.pendingToolName,
+        pendingToolDescription = chat.pendingToolDescription,
+        onToolDecision = onToolDecision,
         onOrbTap = orbTap,
         onSelectMode = selectMode,
         onInputChange = onInputChange,

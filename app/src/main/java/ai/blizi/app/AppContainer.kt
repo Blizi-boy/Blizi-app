@@ -1,12 +1,23 @@
 package ai.blizi.app
 
 import ai.blizi.feature.brain.NvidiaApi
+import ai.blizi.feature.brain.BliziBrain
+import ai.blizi.feature.tools.ToolRegistry
+import ai.blizi.feature.tools.AttachmentStore
+import ai.blizi.feature.tools.phone.PhoneActionTool
+import ai.blizi.feature.tools.phone.PhoneScreenshotTool
+import ai.blizi.feature.tools.phone.PhoneScreenTool
+import ai.blizi.feature.tools.control.PhoneControl
+import ai.blizi.feature.tools.control.ServiceHolder
 import ai.blizi.feature.voice.AndroidSpeechInput
 import ai.blizi.feature.voice.AndroidVoiceSpeaker
 import ai.blizi.feature.voice.FishAudioApi
 import ai.blizi.feature.voice.SpeechInput
 import ai.blizi.feature.voice.VoiceSpeaker
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import ai.blizi.core.data.db.BliziDatabase
 import ai.blizi.core.data.logs.DatabaseLog
 import ai.blizi.core.data.secrets.KeystoreSecretStore
@@ -37,6 +48,38 @@ class AppContainer(context: Context) {
     }
 
     val nvidiaApi: NvidiaApi by lazy { NvidiaApi() }
+
+    /** Attachment store for screenshots and files produced by phone control tools. */
+    val attachmentStore: AttachmentStore by lazy {
+        AttachmentStore(appContext.filesDir)
+    }
+
+    /** Holds the AccessibilityService instance and lifecycle. */
+    val serviceHolder: ServiceHolder by lazy { ServiceHolder(appContext) }
+
+    /** Phone control orchestrator backed by BliziAccessibilityService. */
+    val phoneControl: PhoneControl by lazy {
+        val phoneScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        PhoneControl(appContext, phoneScope, serviceHolder)
+    }
+    /** Tool registry: built-in + connected tools, permission-aware execution. */
+    val toolRegistry: ToolRegistry by lazy {
+        ToolRegistry(
+            builtIn = listOf(
+                PhoneScreenTool(phoneControl, attachmentStore),
+                PhoneScreenshotTool(phoneControl, attachmentStore),
+                PhoneActionTool(phoneControl, attachmentStore),
+            ),
+        )
+    }
+
+    /** Brain with tool support wired to the registry and settings-provided permissions. */
+    val brain: BliziBrain by lazy {
+        BliziBrain(
+            api = nvidiaApi,
+            toolRegistry = toolRegistry,
+        )
+    }
 
     val fishAudioApi: FishAudioApi by lazy { FishAudioApi() }
 

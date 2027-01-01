@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Blizi</string>
+    <string name="accessibility_service_description">Blizi accessibility service for phone control (read screen, tap, type, swipe, screenshot, open apps). Enable in Settings > Accessibility.</string>
 </resources>

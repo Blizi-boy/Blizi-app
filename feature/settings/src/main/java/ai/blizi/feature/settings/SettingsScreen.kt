@@ -3,13 +3,16 @@ package ai.blizi.feature.settings
 import ai.blizi.core.common.BliziInfo
 import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.common.log.ConnectionResult
+import ai.blizi.core.common.settings.ToolPermission
 import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.core.ui.components.BliziTopBar
 import ai.blizi.core.ui.components.StatusBadge
 import ai.blizi.core.ui.theme.BliziPalette
 import ai.blizi.feature.brain.NvidiaApi
+import ai.blizi.feature.tools.ToolRegistry
 import ai.blizi.feature.voice.FishAudioApi
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Divider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -34,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -61,6 +65,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 @Composable
 fun SettingsRoute(
     repository: SettingsRepository,
+    toolRegistry: ToolRegistry,
     nvidiaApi: NvidiaApi,
     fishAudioApi: FishAudioApi,
     log: BliziLog,
@@ -68,10 +73,11 @@ fun SettingsRoute(
 ) {
     val viewModel: SettingsViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { SettingsViewModel(repository, nvidiaApi, fishAudioApi, log) }
+            initializer { SettingsViewModel(repository, toolRegistry, nvidiaApi, fishAudioApi, log) }
         },
     )
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val tools by viewModel.toolsUi.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.message) {
@@ -82,6 +88,7 @@ fun SettingsRoute(
 
     SettingsScreen(
         state = state,
+        tools = tools,
         snackbarHostName = snackbarHostState,
         onBack = onBack,
         onNvidiaKeyChange = viewModel::onNvidiaKeyChange,
@@ -95,12 +102,14 @@ fun SettingsRoute(
         onClearFishKey = viewModel::clearFishKey,
         onAddressChange = viewModel::onAddressChange,
         onSaveAddress = viewModel::saveAddress,
+        onSetToolPermission = viewModel::setToolPermission,
     )
 }
 
 @Composable
 private fun SettingsScreen(
     state: SettingsUiState,
+    tools: List<ToolUiItem>,
     snackbarHostName: SnackbarHostState,
     onBack: () -> Unit,
     onNvidiaKeyChange: (String) -> Unit,
@@ -114,6 +123,7 @@ private fun SettingsScreen(
     onClearFishKey: () -> Unit,
     onAddressChange: (String) -> Unit,
     onSaveAddress: () -> Unit,
+    onSetToolPermission: (String, ToolPermission) -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -157,6 +167,11 @@ private fun SettingsScreen(
                 state = state,
                 onAddressChange = onAddressChange,
                 onSaveAddress = onSaveAddress,
+            )
+
+            ToolsCard(
+                tools = tools,
+                onPermissionChange = onSetToolPermission,
             )
 
             AboutCard()
@@ -319,6 +334,107 @@ private fun AboutCard() {
             "and voice: speech to text in, Fish Audio speech out with Android TTS as fallback. " +
             "Phone actions are not available yet.",
     ) {}
+}
+
+@Composable
+private fun ToolsCard(
+    tools: List<ToolUiItem>,
+    onPermissionChange: (String, ToolPermission) -> Unit,
+) {
+    SettingsCard(
+        title = "Tools",
+        subtitle = "Set each tool to OFF (disabled), ASK (confirm before each run), or AUTO (run automatically).",
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            tools.forEachIndexed { index, tool ->
+                ToolRow(tool = tool, onPermissionChange = onPermissionChange)
+                if (index < tools.lastIndex) {
+                    Divider(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(
+    tool: ToolUiItem,
+    onPermissionChange: (String, ToolPermission) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 8.dp),
+        ) {
+            Text(
+                text = tool.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            Text(
+                text = tool.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
+        }
+        PermissionSelector(
+            value = tool.permission,
+            onChange = { onPermissionChange(tool.name, it) },
+        )
+    }
+}
+
+@Composable
+private fun PermissionSelector(
+    value: ToolPermission,
+    onChange: (ToolPermission) -> Unit,
+) {
+    Row(
+        modifier = Modifier.width(150.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolPermissionSegment(
+            value = ToolPermission.OFF,
+            selected = value == ToolPermission.OFF,
+            label = "Off",
+            onClick = { onChange(ToolPermission.OFF) },
+        )
+        ToolPermissionSegment(
+            value = ToolPermission.ASK,
+            selected = value == ToolPermission.ASK,
+            label = "Ask",
+            onClick = { onChange(ToolPermission.ASK) },
+        )
+        ToolPermissionSegment(
+            value = ToolPermission.AUTO,
+            selected = value == ToolPermission.AUTO,
+            label = "Auto",
+            onClick = { onChange(ToolPermission.AUTO) },
+        )
+    }
+}
+
+@Composable
+private fun ToolPermissionSegment(
+    value: ToolPermission,
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+) {
+    SegmentedButton(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.weight(1f),
+    ) {
+        Text(text = label, style = MaterialTheme.typography.labelMedium)
+    }
 }
 
 @Composable

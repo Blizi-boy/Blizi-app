@@ -2,8 +2,11 @@ package ai.blizi.feature.settings
 
 import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.common.log.ConnectionResult
+import ai.blizi.core.common.settings.ToolPermission
 import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.feature.brain.NvidiaApi
+import ai.blizi.feature.tools.Tool
+import ai.blizi.feature.tools.ToolRegistry
 import ai.blizi.feature.voice.FishAudioApi
 import ai.blizi.feature.voice.FishKeyShape
 import androidx.lifecycle.ViewModel
@@ -40,8 +43,15 @@ data class SettingsUiState(
     val message: String? = null,
 )
 
+data class ToolUiItem(
+    val name: String,
+    val description: String,
+    val permission: ToolPermission,
+)
+
 class SettingsViewModel(
     private val repository: SettingsRepository,
+    private val toolRegistry: ToolRegistry,
     private val nvidiaApi: NvidiaApi,
     private val fishAudioApi: FishAudioApi,
     private val log: BliziLog,
@@ -65,8 +75,26 @@ class SettingsViewModel(
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    /** Each registered tool with its current effective permission (stored override > tool default). */
+    private val _toolsUi = MutableStateFlow<List<ToolUiItem>>(emptyList())
+    val toolsUi: StateFlow<List<ToolUiItem>> = _toolsUi.asStateFlow()
+
     private var nvidiaJob: Job? = null
     private var fishJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.tools.collect { settings ->
+                _toolsUi.value = toolRegistry.all.map { tool ->
+                    ToolUiItem(
+                        name = tool.spec.name,
+                        description = tool.spec.description,
+                        permission = toolRegistry.permission(tool, settings),
+                    )
+                }
+            }
+        }
+    }
 
     // ---- NVIDIA ------------------------------------------------------------------------
 
@@ -297,6 +325,11 @@ class SettingsViewModel(
 
     fun onMessageShown() {
         _uiState.update { it.copy(message = null) }
+    }
+
+    /** Persists a new permission for a tool. The toolsUi flow refreshes automatically. */
+    fun setToolPermission(toolName: String, permission: ToolPermission) {
+        repository.setToolPermission(toolName, permission)
     }
 
     private fun logInfo(message: String) {

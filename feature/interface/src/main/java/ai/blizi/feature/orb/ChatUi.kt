@@ -25,4 +25,11 @@ data class ChatUiState(
     val isListening: Boolean = false,
     /** True while Blizi's spoken reply is actually playing on the speaker. */
     val isSpeaking: Boolean = false,
+    /**
+     * Name of the tool the AI is asking permission to run, or null when no tool-approval dialog
+     * is showing. While non-null the UI should show an Allow / Deny / Allow-for-session dialog.
+     */
+    val pendingToolName: String? = null,
+    /** Description of the pending tool (from its tool spec), or null. */
+    val pendingToolDescription: String? = null,
 )

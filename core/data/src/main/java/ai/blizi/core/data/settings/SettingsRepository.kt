@@ -2,10 +2,16 @@ package ai.blizi.core.data.settings
 
 import ai.blizi.core.data.secrets.SecretKeys
 import ai.blizi.core.data.secrets.SecretStore
+import ai.blizi.core.common.settings.ToolPermission
+import ai.blizi.core.common.settings.ToolSettings
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Single access point for credentials and user preferences.
@@ -29,6 +35,9 @@ class SettingsRepository(
 
     private val _addressName = MutableStateFlow(readAddress())
     val addressName: StateFlow<String> = _addressName.asStateFlow()
+
+    private val _tools = MutableStateFlow(readToolSettings())
+    val tools: StateFlow<ToolSettings> = _tools.asStateFlow()
 
     fun nvidiaApiKey(): String? = secrets.get(SecretKeys.NVIDIA_API_KEY)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -65,6 +74,26 @@ class SettingsRepository(
         _addressName.value = cleaned
     }
 
+    /**
+     * Returns the current tool permission settings (stored in SharedPreferences).
+     */
+    fun toolSettings(): ToolSettings = _tools.value
+
+    /**
+     * Sets the permission for a single tool and persists it.
+     */
+    fun setToolPermission(toolName: String, permission: ToolPermission) {
+        val current = _tools.value
+        val updated = current.withPermission(toolName, permission)
+        val json = encodeToolSettings(updated)
+        prefs.edit().putString(KEY_TOOLS, json).apply()
+        _tools.value = updated
+    }
+
+    /** Returns true if the tool is not OFF (i.e., AUTO or ASK). */
+    fun isToolEnabled(toolName: String, default: ToolPermission = ToolPermission.AUTO): Boolean =
+        _tools.value.permission(toolName, default) != ToolPermission.OFF
+
     /** Current decrypted secrets, used by the log redactor. */
     fun secretSnapshot(): List<String> = listOfNotNull(nvidiaApiKey(), fishApiKey(), fishVoiceId())
 
@@ -93,10 +122,39 @@ class SettingsRepository(
     private fun readAddress(): String =
         prefs.getString(KEY_ADDRESS, null)?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ADDRESS
 
+    private fun readToolSettings(): ToolSettings {
+        val json = prefs.getString(KEY_TOOLS, null) ?: return ToolSettings()
+        return try {
+            val obj = Json.parseToJsonElement(json) as JsonObject
+            val perms = mutableMapOf<String, ToolPermission>()
+            for ((key, value) in obj) {
+                val permStr = (value as JsonPrimitive).contentOrNull ?: continue
+                perms[key] = ToolPermission.valueOf(permStr)
+            }
+            ToolSettings(perms.toMap())
+        } catch (e: Exception) {
+            ToolSettings()
+        }
+    }
+
+    private fun encodeToolSettings(settings: ToolSettings): String {
+        val sb = StringBuilder("{")
+        var first = true
+        for ((name, perm) in settings.permissions) {
+            if (!first) sb.append(",")
+            first = false
+            sb.append("\"${name}\":\"${perm.name}\"")
+        }
+        sb.append("}")
+        return sb.toString()
+    }
+
     companion object {
         const val DEFAULT_ADDRESS = "Sir"
         const val MAX_ADDRESS_LENGTH = 32
         const val PREFS_NAME = "blizi_settings"
         private const val KEY_ADDRESS = "address_name"
+        private const val KEY_TOOLS = "tool_permissions"
     }
 }
+
