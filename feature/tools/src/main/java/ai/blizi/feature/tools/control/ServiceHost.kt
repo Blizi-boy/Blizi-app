@@ -134,7 +134,7 @@ class ServiceHost(
         }
         return suspendCancellableCoroutine { continuation ->
             service.takeScreenshot(
-                DisplayManager.DEFAULT_DISPLAY,
+                0,
                 service.mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
