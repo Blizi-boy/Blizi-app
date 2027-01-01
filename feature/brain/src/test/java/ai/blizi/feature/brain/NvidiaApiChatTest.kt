@@ -1,6 +1,10 @@
 package ai.blizi.feature.brain
 
+import ai.blizi.feature.tools.ToolCall
+import ai.blizi.feature.tools.ToolSpec
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -241,5 +245,133 @@ class NvidiaApiChatTest {
         assertEquals(NvidiaChatOutcome.Failure.Kind.AUTH, failure.kind)
         assertTrue(failure.reason.contains("No NVIDIA API key"))
         assertEquals(0, server.requestCount)
+    }
+
+    // ---- chatWithTools request/response format ----------------------------------------------
+
+    private fun toolSpec() = ToolSpec(
+        name = "phone_action",
+        description = "Performs actions on the phone",
+        parameters = buildJsonObject { put("type", "object") },
+    )
+
+    @Test
+    fun `chatWithTools advertises the tool schema and parses returned tool calls`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"phone_action","arguments":"{\"action\":\"tap\"}"}}]}}]}""",
+            ),
+        )
+
+        val outcome = api().chatWithTools(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Tap it")),
+            tools = listOf(toolSpec()),
+            model = "test/chat-model",
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.ToolCalls)
+        val call = (outcome as NvidiaChatOutcome.ToolCalls).calls.single()
+        assertEquals("call-1", call.id)
+        assertEquals("phone_action", call.name)
+        assertEquals("""{"action":"tap"}""", call.arguments)
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"model\":\"test/chat-model\""))
+        assertTrue(body.contains("\"tool_choice\":\"auto\""))
+        assertTrue(
+            body.contains(
+                "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"phone_action\"," +
+                    "\"description\":\"Performs actions on the phone\",\"parameters\":{\"type\":\"object\"}}}]",
+            ),
+        )
+    }
+
+    @Test
+    fun `chatWithTools omits tools and tool choice when no tools are enabled`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(completion("Hello, Sir.")))
+
+        val outcome = api().chatWithTools(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Hi")),
+            tools = emptyList(),
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.Success)
+        assertEquals("Hello, Sir.", (outcome as NvidiaChatOutcome.Success).text)
+        val body = server.takeRequest().body.readUtf8()
+        assertFalse(body.contains("\"tools\""))
+        assertFalse(body.contains("\"tool_choice\""))
+    }
+
+    @Test
+    fun `chatWithTools sends assistant tool calls and tool results back`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(completion("Done.")))
+
+        val outcome = api().chatWithTools(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(
+                ChatTurn(ChatRole.USER, "Tap it"),
+                ChatTurn(ChatRole.ASSISTANT, "", toolCalls = listOf(ToolCall("call-1", "phone_action", "{}"))),
+                ChatTurn(ChatRole.TOOL, "Tapped.", toolCallId = "call-1"),
+            ),
+            tools = listOf(toolSpec()),
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.Success)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(
+            body.contains(
+                """{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"phone_action","arguments":"{}"}}]}""",
+            ),
+        )
+        assertTrue(body.contains("""{"role":"tool","content":"Tapped.","tool_call_id":"call-1"}"""))
+    }
+
+    @Test
+    fun `chatWithTools reports only malformed tool calls as an unreadable reply`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{}},{"id":"call-2"}]}}]}""",
+            ),
+        )
+
+        val outcome = api().chatWithTools(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Hi")),
+            tools = listOf(toolSpec()),
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.Failure)
+        val failure = outcome as NvidiaChatOutcome.Failure
+        assertEquals(NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY, failure.kind)
+        assertTrue(failure.reason.contains("tool request"))
+        assertFalse(failure.reason.contains(testKey))
+    }
+
+    @Test
+    fun `chatWithTools accepts object arguments and a missing call id`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"phone_action","arguments":{"action":"tap"}}}]}}]}""",
+            ),
+        )
+
+        val outcome = api().chatWithTools(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Tap")),
+            tools = listOf(toolSpec()),
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.ToolCalls)
+        val call = (outcome as NvidiaChatOutcome.ToolCalls).calls.single()
+        assertEquals("call_blizi_1", call.id)
+        assertEquals("phone_action", call.name)
+        assertEquals("""{"action":"tap"}""", call.arguments)
     }
 }

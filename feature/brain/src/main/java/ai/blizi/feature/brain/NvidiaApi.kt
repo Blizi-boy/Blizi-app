@@ -45,7 +45,10 @@ import okhttp3.Response
  * `/v1/models`, but chat completions returned HTTP 404 ("Function ... not found for account")
  * for the user's key. `nvidia/nemotron-3.5-lightning-30b-a3b` answered in about a second when
  * `chat_template_kwargs.enable_thinking` was false; `poolside/laguna-xs-2.1` answered cleanly
- * with standard parameters and is the fallback.
+ * with standard parameters. Their chat schemas have no `tools`/`tool_calls` support though, so
+ * they can only do plain text. `/v1/models` advertises `supports_tools` only for
+ * `moonshotai/kimi-k3.1-pro` and `qwen/qwen4-35b-a3b`; Kimi is the chat/tool model and Laguna
+ * remains the text fallback.
  */
 class NvidiaApi(
     private val client: OkHttpClient = defaultClient(),
@@ -154,7 +157,8 @@ class NvidiaApi(
     /**
      * Sends a chat completion with [tools] advertised to the model. The model may respond with
      * plain text ([NvidiaChatOutcome.Success]) or with one or more tool calls
-     * ([NvidiaChatOutcome.ToolCalls]).
+     * ([NvidiaChatOutcome.ToolCalls]). When [tools] is empty, `tools` and `tool_choice` are
+     * omitted so plain-text models that do not declare tool support are not sent tool fields.
      */
     internal suspend fun chatWithTools(
         apiKey: String,
@@ -219,8 +223,10 @@ class NvidiaApi(
             )
             put("max_tokens", maxTokens)
             put("temperature", DEFAULT_CHAT_TEMPERATURE)
-            put("tool_choice", "auto")
-            put("tools", buildJsonArray { tools.forEach { spec -> add(toolSpecEntry(spec)) } })
+            if (tools.isNotEmpty()) {
+                put("tool_choice", "auto")
+                put("tools", buildJsonArray { tools.forEach { spec -> add(toolSpecEntry(spec)) } })
+            }
             applyThinkingOff(model)
             put("stream", false)
         }.toString()
@@ -274,13 +280,31 @@ class NvidiaApi(
         val toolCallsArray = message?.get("tool_calls") as? JsonArray
         if (toolCallsArray != null && toolCallsArray.isNotEmpty()) {
             val calls = mutableListOf<ToolCall>()
-            toolCallsArray.forEach { element ->
-                val callObj = element as? JsonObject ?: return@forEach
-                val id = (callObj.get("id") as? JsonPrimitive)?.contentOrNull ?: return@forEach
-                val function = callObj.get("function") as? JsonObject ?: return@forEach
-                val name = (function.get("name") as? JsonPrimitive)?.contentOrNull ?: return@forEach
-                val arguments = (function.get("arguments") as? JsonPrimitive)?.contentOrNull ?: "{}"
-                calls.add(ToolCall(id = id, name = name, arguments = arguments))
+            toolCallsArray.forEachIndexed { index, element ->
+                val callObj = element as? JsonObject ?: return@forEachIndexed
+                val function = callObj.get("function") as? JsonObject ?: return@forEachIndexed
+                val name = (function.get("name") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (name.isEmpty()) return@forEachIndexed
+                val rawId = (callObj.get("id") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val arguments = when (val raw = function.get("arguments")) {
+                    is JsonObject -> raw.toString()
+                    is JsonArray -> raw.toString()
+                    is JsonPrimitive -> raw.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "{}"
+                    else -> "{}"
+                }
+                calls.add(
+                    ToolCall(
+                        id = rawId.ifEmpty { "call_blizi_${index + 1}" },
+                        name = name,
+                        arguments = arguments,
+                    ),
+                )
+            }
+            if (calls.isEmpty()) {
+                return NvidiaChatOutcome.Failure(
+                    "NVIDIA sent a tool request I could not read.",
+                    NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY,
+                )
             }
             return NvidiaChatOutcome.ToolCalls(calls)
         }
@@ -386,18 +410,26 @@ class NvidiaApi(
     companion object {
         const val DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-        /** Live model used for the credential ping and for normal chat (checked 2027-01-01). */
+        /** Live text-only model used for the credential ping (checked 2027-01-01). */
         const val DEFAULT_TEST_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
-        const val DEFAULT_CHAT_MODEL = DEFAULT_TEST_MODEL
+
+        /**
+         * Chat/tool model. Must support `tools`/`tool_calls`: the previous text models
+         * (nemotron-3.5-lightning and laguna-xs-2.1) have no tool support in their API schema,
+         * so phone tasks could never produce a tool call. Kimi is the only live-listed model
+         * other than qwen4 (which returns 404 on the user's key) advertising `supports_tools`.
+         */
+        const val DEFAULT_CHAT_MODEL = "moonshotai/kimi-k3.1-pro"
 
         /** Secondary live model tried when the primary reply is empty, unreadable or unavailable. */
         const val DEFAULT_FALLBACK_MODEL = "poolside/laguna-xs-2.1"
 
         /**
          * Models that put the answer in hidden reasoning tokens unless thinking is disabled.
-         * The lightning model returns no visible content with its default chat template.
+         * Both the lightning verification model and the Kimi chat model would otherwise spend
+         * the small reply budget on hidden reasoning.
          */
-        private val THINKING_OFF_MODELS = setOf(DEFAULT_CHAT_MODEL)
+        private val THINKING_OFF_MODELS = setOf(DEFAULT_CHAT_MODEL, DEFAULT_TEST_MODEL)
 
         const val DEFAULT_CHAT_MAX_TOKENS = 400
         private const val DEFAULT_CHAT_TEMPERATURE = 0.6

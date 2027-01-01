@@ -58,7 +58,7 @@ class NvidiaApiTest {
     }
 
     @Test
-    fun `verification of the default chat model also turns thinking off`() = runTest {
+    fun `verification of the default test model also turns thinking off`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cmpl-1","choices":[]}"""))
 
         val result = NvidiaApi(
@@ -72,7 +72,7 @@ class NvidiaApiTest {
 
         assertTrue(result is ConnectionResult.Success)
         val body = server.takeRequest().body.readUtf8()
-        assertTrue(body.contains("\"model\":\"${NvidiaApi.DEFAULT_CHAT_MODEL}\""))
+        assertTrue(body.contains("\"model\":\"${NvidiaApi.DEFAULT_TEST_MODEL}\""))
         assertTrue(body.contains("\"chat_template_kwargs\":{\"enable_thinking\":false}"))
     }
 

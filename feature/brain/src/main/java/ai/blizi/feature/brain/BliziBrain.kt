@@ -1,5 +1,6 @@
 package ai.blizi.feature.brain
 
+import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.common.settings.ToolPermission
 import ai.blizi.core.common.settings.ToolSettings
 import ai.blizi.feature.tools.ToolCall
@@ -39,7 +40,9 @@ class BliziBrain(
      * @param onApprove Suspends awaiting user approval for ASK-permission tools. Returns true
      *   to allow the call, false to deny. Only invoked when [toolRegistry] is non-null and a
      *   tool's effective permission is ASK.
-     * @param maxToolRounds Maximum tool-call iterations before giving up (default 5).
+     * @param log Optional logger for tool start/success/failure outcomes (names, lengths and
+     *   status only; never tool arguments, tool output or conversation text).
+     * @param maxToolRounds Maximum tool-call iterations before giving up (default 12).
      */
     suspend fun reply(
         apiKey: String?,
@@ -48,8 +51,9 @@ class BliziBrain(
         conversation: List<ChatTurn>,
         toolSettings: ToolSettings = ToolSettings(),
         onApprove: suspend (ToolCall) -> Boolean = { false },
-        maxToolRounds: Int = 5,
+        maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS,
         onToolExecution: suspend (Boolean) -> Unit = {},
+        log: BliziLog? = null,
     ): ChatResult {
         val key = apiKey?.trim().orEmpty()
         if (key.isEmpty()) {
@@ -67,7 +71,7 @@ class BliziBrain(
 
         val primary = runModelWithTools(
             key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
-            toolSettings, onApprove, onToolExecution,
+            toolSettings, onApprove, onToolExecution, log,
         )
 
         when (primary) {
@@ -79,7 +83,7 @@ class BliziBrain(
                 if (retryable) {
                     val retry = runModelWithTools(
                         key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
-                        toolSettings, onApprove, onToolExecution,
+                        toolSettings, onApprove, onToolExecution, log,
                     )
                     when (retry) {
                         is NvidiaChatOutcome.Success -> return ChatResult.Reply(retry.text.trim(), primaryModel)
@@ -105,7 +109,7 @@ class BliziBrain(
 
         return when (val fallback = runModelWithTools(
             key, systemPrompt, turns, toolSpecs, fallbackModel, maxToolRounds,
-            toolSettings, onApprove, onToolExecution,
+            toolSettings, onApprove, onToolExecution, log,
         )) {
             is NvidiaChatOutcome.Success -> ChatResult.Reply(
                 text = fallback.text.trim(),
@@ -134,8 +138,11 @@ class BliziBrain(
         toolSettings: ToolSettings,
         onApprove: suspend (ToolCall) -> Boolean,
         onToolExecution: suspend (Boolean) -> Unit,
+        log: BliziLog?,
     ): NvidiaChatOutcome {
-        var currentTurns = turns.toMutableList()
+        // Keep tool history in the caller's list so a retry or fallback after a failed model
+        // round resumes with the tool results instead of re-executing phone actions.
+        val currentTurns = turns
         var outcome = api.chatWithTools(apiKey, systemPrompt, currentTurns, toolSpecs, model)
         var round = 1
 
@@ -146,7 +153,7 @@ class BliziBrain(
                 is NvidiaChatOutcome.ToolCalls -> {
                     // Execute each tool call
                     val executed = outcome.calls.map { call ->
-                        executeToolCall(call, toolSettings, onApprove, onToolExecution)
+                        executeToolCall(call, toolSettings, onApprove, onToolExecution, log)
                     }
 
                     // Append assistant turn with tool calls
@@ -169,6 +176,10 @@ class BliziBrain(
                         return NvidiaChatOutcome.Success(executed.joinToString("\n") { it.second.content })
                     }
                     if (round >= maxToolRounds) {
+                        log.logToolWarn(
+                            "Tool loop stopped: ${outcome.calls.size} call(s) need another round but " +
+                                "maxToolRounds=$maxToolRounds was reached",
+                        )
                         return NvidiaChatOutcome.Failure(
                             "Tool results need another model round but the limit was reached.",
                             NvidiaChatOutcome.Failure.Kind.OTHER,
@@ -192,20 +203,30 @@ class BliziBrain(
         toolSettings: ToolSettings,
         onApprove: suspend (ToolCall) -> Boolean,
         onToolExecution: suspend (Boolean) -> Unit,
+        log: BliziLog?,
     ): Pair<ToolCall, ToolOutcome> {
-        val registry = toolRegistry ?: return call to ToolOutcome.error("No tool registry is available.")
+        val registry = toolRegistry ?: run {
+            log.logToolWarn("Tool failed: ${call.name} (no registry)")
+            return call to ToolOutcome.error("No tool registry is available.")
+        }
 
         val permission = registry.permission(call.name, toolSettings)
         when (permission) {
-            ToolPermission.OFF -> return call to ToolOutcome.error("Tool \"${call.name}\" is turned off.")
+            ToolPermission.OFF -> {
+                val why = if (registry.find(call.name) != null) "turned off" else "unknown"
+                log.logToolWarn("Tool failed: ${call.name} ($why)")
+                return call to ToolOutcome.error("Tool \"${call.name}\" is turned off.")
+            }
             ToolPermission.ASK -> {
                 if (!onApprove(call)) {
+                    log.logToolWarn("Tool failed: ${call.name} (denied by user)")
                     return call to ToolOutcome.denied()
                 }
             }
             ToolPermission.AUTO -> { /* proceed */ }
         }
 
+        log.logToolInfo("Tool start: ${call.name} (args=${call.arguments.length} chars)")
         val context = ToolContext(chatId = "", callId = call.id)
         onToolExecution(true)
         val outcome = try {
@@ -213,10 +234,22 @@ class BliziBrain(
         } finally {
             onToolExecution(false)
         }
+        when {
+            outcome.isDenied -> log.logToolWarn(
+                "Tool failed: ${call.name} (denied, result=${outcome.content.length} chars)",
+            )
+            outcome.isError -> log.logToolWarn(
+                "Tool failed: ${call.name} (error, result=${outcome.content.length} chars)",
+            )
+            else -> log.logToolInfo("Tool success: ${call.name} (result=${outcome.content.length} chars)")
+        }
         return call to outcome
     }
 
     companion object {
+        /** Default tool-call rounds allowed per reply: enough for multi-step phone tasks. */
+        const val DEFAULT_MAX_TOOL_ROUNDS = 12
+
         /** Maximum number of conversation turns sent to the model (system prompt excluded). */
         const val MAX_HISTORY_TURNS = 20
 
@@ -233,4 +266,16 @@ class BliziBrain(
             return window.subList(0, lastUser + 1).dropWhile { it.role != ChatRole.USER }
         }
     }
+}
+
+private const val TOOL_LOG_TAG = "Tools"
+
+private suspend fun BliziLog?.logToolInfo(message: String) {
+    val logger = this ?: return
+    runCatching { logger.info(TOOL_LOG_TAG, message) }
+}
+
+private suspend fun BliziLog?.logToolWarn(message: String) {
+    val logger = this ?: return
+    runCatching { logger.warn(TOOL_LOG_TAG, message) }
 }

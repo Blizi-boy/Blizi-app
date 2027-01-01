@@ -1,5 +1,6 @@
 package ai.blizi.feature.brain
 
+import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.common.settings.ToolSettings
 import ai.blizi.feature.tools.Tool
 import ai.blizi.feature.tools.ToolContext
@@ -69,10 +70,12 @@ class BliziBrainTest {
             """{"model":"$model","choices":[{"message":{"role":"assistant","content":"$content"}}]}""",
         )
 
-    private fun toolCall(id: String, name: String, arguments: String = "{}"): MockResponse =
-        MockResponse().setResponseCode(200).setBody(
-            """{"model":"test/primary","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"$id","type":"function","function":{"name":"$name","arguments":"$arguments"}}]}}]}""",
+    private fun toolCall(id: String, name: String, arguments: String = "{}"): MockResponse {
+        val escaped = arguments.replace("\\", "\\\\").replace("\"", "\\\"")
+        return MockResponse().setResponseCode(200).setBody(
+            """{"model":"test/primary","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"$id","type":"function","function":{"name":"$name","arguments":"$escaped"}}]}}]}""",
         )
+    }
 
     @Test
     fun `primary success sends the personality prompt and conversation once`() = runTest {
@@ -305,6 +308,153 @@ class BliziBrainTest {
         assertTrue(result is ChatResult.Reply)
         assertEquals("Screen contents", (result as ChatResult.Reply).text)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `more than five tool rounds still reach a final answer`() = runTest {
+        val screenTool = TestTool("phone_screen", "Screen contents")
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = ToolRegistry(listOf(screenTool)),
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        repeat(6) { index -> server.enqueue(toolCall("screen-$index", "phone_screen")) }
+        server.enqueue(chat("test/primary", "Finished, Captain."))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertEquals("Finished, Captain.", (result as ChatResult.Reply).text)
+        assertEquals(6, screenTool.executions.size)
+        assertEquals(7, server.requestCount)
+    }
+
+    @Test
+    fun `tool steps are logged with names and lengths only`() = runTest {
+        val tool = TestTool("phone_action", "Sensitive screen text 12345")
+        val log = RecordingLog()
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = ToolRegistry(listOf(tool)),
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        server.enqueue(toolCall("call-1", "phone_action", """{"action":"tap"}"""))
+        server.enqueue(chat("test/primary", "Done, Captain."))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+            log = log,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertTrue(log.lines.any { it == "[I/Tools] Tool start: phone_action (args=16 chars)" })
+        assertTrue(log.lines.any { it == "[I/Tools] Tool success: phone_action (result=27 chars)" })
+        val all = log.lines.joinToString("\n")
+        assertFalse(all.contains("Sensitive screen text"))
+        assertFalse(all.contains("tap"))
+        assertFalse(all.contains(testKey))
+    }
+
+    @Test
+    fun `failed tool is logged as a warning without its error text`() = runTest {
+        val failing = object : Tool {
+            override val spec = ToolSpec("phone_action", "Test phone_action tool", buildJsonObject { put("type", "object") })
+
+            override suspend fun execute(arguments: JsonObject, settings: ToolSettings): ToolOutcome =
+                ToolOutcome.error("Sensitive failure detail 12345")
+
+            override suspend fun execute(
+                arguments: JsonObject,
+                settings: ToolSettings,
+                context: ToolContext,
+            ): ToolOutcome = execute(arguments, settings)
+        }
+        val log = RecordingLog()
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = ToolRegistry(listOf(failing)),
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        server.enqueue(toolCall("call-1", "phone_action"))
+        server.enqueue(chat("test/primary", "It failed, Captain."))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+            log = log,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertTrue(log.lines.any { it.startsWith("[W/Tools] Tool failed: phone_action (error") })
+        val all = log.lines.joinToString("\n")
+        assertFalse(all.contains("Sensitive failure detail"))
+        assertFalse(all.contains(testKey))
+    }
+
+    @Test
+    fun `retry after a tool round keeps tool history and does not re-run the tool`() = runTest {
+        val screenTool = TestTool("phone_screen", "Screen contents")
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = ToolRegistry(listOf(screenTool)),
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        server.enqueue(toolCall("screen-call", "phone_screen"))
+        server.enqueue(chat("test/primary", " "))
+        server.enqueue(chat("test/primary", "Recovered, Captain."))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertEquals("Recovered, Captain.", (result as ChatResult.Reply).text)
+        assertEquals(1, screenTool.executions.size)
+        assertEquals(3, server.requestCount)
+        val first = server.takeRequest().body.readUtf8()
+        val second = server.takeRequest().body.readUtf8()
+        val third = server.takeRequest().body.readUtf8()
+        assertTrue(first.contains("What can you do?"))
+        assertTrue(second.contains("\"tool_call_id\":\"screen-call\""))
+        assertTrue(third.contains("\"tool_call_id\":\"screen-call\""))
+        assertTrue(third.contains("Screen contents"))
+    }
+
+    private class RecordingLog : BliziLog {
+        val lines = mutableListOf<String>()
+
+        override suspend fun debug(tag: String, message: String) {
+            lines += "[D/$tag] $message"
+        }
+
+        override suspend fun info(tag: String, message: String) {
+            lines += "[I/$tag] $message"
+        }
+
+        override suspend fun warn(tag: String, message: String) {
+            lines += "[W/$tag] $message"
+        }
+
+        override suspend fun error(tag: String, message: String, throwable: Throwable?) {
+            lines += "[E/$tag] $message"
+        }
     }
 
     private class TestTool(
