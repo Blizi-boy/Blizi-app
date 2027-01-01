@@ -1,6 +1,15 @@
 package ai.blizi.feature.brain
 
+import ai.blizi.core.common.settings.ToolSettings
+import ai.blizi.feature.tools.Tool
+import ai.blizi.feature.tools.ToolContext
+import ai.blizi.feature.tools.ToolOutcome
+import ai.blizi.feature.tools.ToolRegistry
+import ai.blizi.feature.tools.ToolSpec
 import java.time.LocalDateTime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -58,6 +67,11 @@ class BliziBrainTest {
     private fun chat(model: String, content: String) =
         MockResponse().setResponseCode(200).setBody(
             """{"model":"$model","choices":[{"message":{"role":"assistant","content":"$content"}}]}""",
+        )
+
+    private fun toolCall(id: String, name: String, arguments: String = "{}"): MockResponse =
+        MockResponse().setResponseCode(200).setBody(
+            """{"model":"test/primary","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"$id","type":"function","function":{"name":"$name","arguments":"$arguments"}}]}}]}""",
         )
 
     @Test
@@ -228,5 +242,93 @@ class BliziBrainTest {
         // Because the 20-turn window starts on an assistant turn, it is trimmed to the next user turn.
         assertEquals("U4", prepared.first().content)
         assertEquals(19, prepared.size)
+    }
+
+    @Test
+    fun `phone tool results feed through multiple rounds when tools do not end the turn`() = runTest {
+        val screenTool = TestTool("phone_screen", "Screen contents")
+        val actionTool = TestTool("phone_action", "Action completed")
+        val registry = ToolRegistry(listOf(screenTool, actionTool))
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = registry,
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        server.enqueue(toolCall("screen-call", "phone_screen"))
+        server.enqueue(toolCall("action-call", "phone_action"))
+        server.enqueue(chat("test/primary", "I opened the requested screen, Captain."))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertEquals("I opened the requested screen, Captain.", (result as ChatResult.Reply).text)
+        assertEquals(listOf("phone_screen", "phone_action"), listOf(screenTool.executions.single(), actionTool.executions.single()))
+        assertEquals(3, server.requestCount)
+
+        val firstRequest = server.takeRequest().body.readUtf8()
+        assertTrue(firstRequest.contains("\"name\":\"phone_screen\""))
+        val secondRequest = server.takeRequest().body.readUtf8()
+        assertTrue(secondRequest.contains("\"tool_call_id\":\"screen-call\""))
+        assertTrue(secondRequest.contains("Screen contents"))
+        assertTrue(secondRequest.contains("\"name\":\"phone_action\""))
+        val finalRequest = server.takeRequest().body.readUtf8()
+        assertTrue(finalRequest.contains("\"tool_call_id\":\"screen-call\""))
+        assertTrue(finalRequest.contains("\"tool_call_id\":\"action-call\""))
+        assertTrue(finalRequest.contains("Screen contents"))
+        assertTrue(finalRequest.contains("Action completed"))
+    }
+
+    @Test
+    fun `explicit end turn tool returns its tool result without another model request`() = runTest {
+        val finalTool = TestTool("phone_screen", "Screen contents", endsTurn = true)
+        val toolBrain = BliziBrain(
+            api = api(),
+            toolRegistry = ToolRegistry(listOf(finalTool)),
+            primaryModel = "test/primary",
+            fallbackModel = "test/fallback",
+        )
+        server.enqueue(toolCall("screen-call", "phone_screen"))
+
+        val result = toolBrain.reply(
+            apiKey = testKey,
+            addressName = "Captain",
+            now = evening,
+            conversation = question,
+        )
+
+        assertTrue(result is ChatResult.Reply)
+        assertEquals("Screen contents", (result as ChatResult.Reply).text)
+        assertEquals(1, server.requestCount)
+    }
+
+    private class TestTool(
+        override val spec: ToolSpec,
+        private val result: String,
+        override val endsTurn: Boolean = false,
+    ) : Tool {
+        constructor(name: String, result: String, endsTurn: Boolean = false) : this(
+            ToolSpec(name, "Test $name tool", buildJsonObject { put("type", "object") }),
+            result,
+            endsTurn,
+        )
+
+        val executions = mutableListOf<String>()
+
+        override suspend fun execute(arguments: JsonObject, settings: ToolSettings): ToolOutcome {
+            executions += spec.name
+            return ToolOutcome(result)
+        }
+
+        override suspend fun execute(
+            arguments: JsonObject,
+            settings: ToolSettings,
+            context: ToolContext,
+        ): ToolOutcome = execute(arguments, settings)
     }
 }

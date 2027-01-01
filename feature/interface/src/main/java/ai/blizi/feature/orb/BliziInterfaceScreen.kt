@@ -83,10 +83,10 @@ private const val THREAD_HEADER_INDEX = 2
 private const val PREVIEW_PANEL_INDEX = 2
 
 /**
- * Phase 4 home screen: the photo-orb interface with a real voice and text conversation.
+ * Home screen: the photo-orb interface with voice, text and optional phone-tool execution.
  *
  * - The orb shows live states driven by the voice loop and the chat: idle at rest, listening
- *   while the microphone transcribes, thinking while NVIDIA is answering, speaking while the
+ *   while the microphone transcribes, thinking while NVIDIA is answering, executing while a tool runs, speaking while the
  *   reply is actually played on the speaker (driven by the real measured audio level), and error
  *   when a request, microphone or speech failure was reported. While nothing live is running the
  *   orb can still be tapped/chipped to preview all six states; previews are labelled "PREVIEW".
@@ -94,7 +94,7 @@ private const val PREVIEW_PANEL_INDEX = 2
  *   Phase 2. Once a conversation starts, the thread replaces that panel and gains a "New chat"
  *   action; the composer at the bottom is always pinned and rises above the keyboard.
  * - The composer has a MIC button for voice input (permission is requested by the app layer),
- *   the text field, and the send button. No phone actions exist in this phase.
+ *   the text field, and the send button.
  */
 @Composable
 fun BliziInterfaceScreen(
@@ -122,12 +122,14 @@ fun BliziInterfaceScreen(
     val visuals = remember(mode) { modeVisuals(mode) }
     val liveListening = !isPreview && mode == BliziMode.LISTENING && chat.isListening
     val liveThinking = !isPreview && mode == BliziMode.THINKING && chat.isSending
+    val liveExecuting = !isPreview && mode == BliziMode.EXECUTING && chat.isExecuting
     val liveSpeaking = !isPreview && mode == BliziMode.SPEAKING && chat.isSpeaking
     val liveError = !isPreview && mode == BliziMode.ERROR
 
     val message = when {
         isPreview -> previewBubbleCopy(mode)
         liveListening -> "Listening. Speak now, then tap MIC again to finish."
+        liveExecuting -> "I am working with the phone now."
         liveThinking -> "One moment. I am working on a reply."
         liveSpeaking -> "Speaking the reply aloud."
         liveError -> "That did not work. The reason is in the conversation."
@@ -136,6 +138,7 @@ fun BliziInterfaceScreen(
     val bubbleTag = when {
         isPreview -> visuals.bubbleTag
         liveListening -> "BLIZI · LISTENING"
+        liveExecuting -> "BLIZI · EXECUTING"
         liveThinking -> "BLIZI · THINKING"
         liveSpeaking -> "BLIZI · SPEAKING"
         liveError -> "BLIZI · ERROR"

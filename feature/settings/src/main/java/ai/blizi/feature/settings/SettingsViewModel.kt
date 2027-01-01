@@ -7,6 +7,7 @@ import ai.blizi.core.data.settings.SettingsRepository
 import ai.blizi.feature.brain.NvidiaApi
 import ai.blizi.feature.tools.Tool
 import ai.blizi.feature.tools.ToolRegistry
+import ai.blizi.feature.tools.control.PhoneControl
 import ai.blizi.feature.voice.FishAudioApi
 import ai.blizi.feature.voice.FishKeyShape
 import androidx.lifecycle.ViewModel
@@ -40,6 +41,7 @@ data class SettingsUiState(
     val fishTest: TestState = TestState.Idle,
     val addressInput: String = "",
     val savedAddress: String = "",
+    val phoneControlConnected: Boolean = false,
     val message: String? = null,
 )
 
@@ -55,6 +57,7 @@ class SettingsViewModel(
     private val nvidiaApi: NvidiaApi,
     private val fishAudioApi: FishAudioApi,
     private val log: BliziLog,
+    private val phoneControl: PhoneControl,
 ) : ViewModel() {
 
     private val initialStatus = repository.keyStatus.value
@@ -83,6 +86,11 @@ class SettingsViewModel(
     private var fishJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            phoneControl.connected.collect { service ->
+                _uiState.update { it.copy(phoneControlConnected = service != null) }
+            }
+        }
         viewModelScope.launch {
             repository.tools.collect { settings ->
                 _toolsUi.value = toolRegistry.all.map { tool ->

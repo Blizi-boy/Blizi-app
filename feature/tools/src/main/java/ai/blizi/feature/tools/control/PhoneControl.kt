@@ -12,6 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
+/** Application callback used by the service to attach its live instance to phone control. */
+interface PhoneControlServiceHost {
+    fun onAccessibilityServiceConnected(service: AccessibilityService)
+    fun onAccessibilityServiceDisconnected(service: AccessibilityService)
+}
+
 /** Orchestrates phone control: accessibility service attachment, readiness, desks per chat. */
 class PhoneControl(
     private val context: Context,

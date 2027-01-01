@@ -4,12 +4,16 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
 /** A PhoneHost backed by an AccessibilityService. */
 class ServiceHost(
@@ -125,8 +129,44 @@ class ServiceHost(
     override suspend fun holderOf(packageName: String): AppHolder? = null
 
     override suspend fun grab(): Grab {
-        return withContext(Dispatchers.Default) {
-            Grab.Error("Screenshot not available in this build")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return Grab.Error("Phone screenshots require Android 11 or later.")
+        }
+        return suspendCancellableCoroutine { continuation ->
+            service.takeScreenshot(
+                DisplayManager.DEFAULT_DISPLAY,
+                service.mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        var bitmap: Bitmap? = null
+                        try {
+                            bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            val image = bitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            if (continuation.isActive) {
+                                continuation.resume(
+                                    image?.let(Grab::Image) ?: Grab.Error("Android could not decode the phone screenshot."),
+                                )
+                            } else {
+                                image?.recycle()
+                            }
+                        } catch (_: RuntimeException) {
+                            if (continuation.isActive) {
+                                continuation.resume(Grab.Error("Android could not decode the phone screenshot."))
+                            }
+                        } finally {
+                            bitmap?.recycle()
+                            buffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (continuation.isActive) {
+                            continuation.resume(Grab.Error("Android could not capture the phone screen (error $errorCode)."))
+                        }
+                    }
+                },
+            )
         }
     }
 

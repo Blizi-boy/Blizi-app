@@ -25,8 +25,9 @@ private const val NO_PREVIEW = -1
 /**
  * Host for [BliziInterfaceScreen].
  *
- * Live state (Phase 4): the orb is IDLE at rest; LISTENING while the microphone is transcribing;
- * THINKING while a reply is being fetched from NVIDIA; SPEAKING while the reply is actually being
+ * Live state: the orb is IDLE at rest; LISTENING while the microphone is transcribing;
+ * THINKING while a reply is being fetched from NVIDIA; EXECUTING while a tool is running;
+ * SPEAKING while the reply is actually being
  * played aloud (the equalizer and glow are driven by [voiceLevel], the real measured output level);
  * and ERROR if a request, microphone or speech failure was reported. The six-state preview is
  * still available by tapping the orb or picking a chip while nothing live is running: preview
@@ -70,12 +71,14 @@ fun BliziHomeRoute(
     }
 
     val liveListening = chat.isListening
-    val liveThinking = chat.isSending
-    val liveSpeaking = chat.isSpeaking && !liveListening && !liveThinking
-    val busy = liveListening || liveThinking || liveSpeaking
+    val liveExecuting = chat.isSending && chat.isExecuting
+    val liveThinking = chat.isSending && !chat.isExecuting
+    val liveSpeaking = chat.isSpeaking && !liveListening && !chat.isSending
+    val busy = liveListening || liveExecuting || liveThinking || liveSpeaking
 
     val mode = when {
         liveListening -> BliziMode.LISTENING
+        liveExecuting -> BliziMode.EXECUTING
         liveThinking -> BliziMode.THINKING
         previewMode != null -> previewMode
         liveSpeaking -> BliziMode.SPEAKING

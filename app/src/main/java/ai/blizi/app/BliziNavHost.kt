@@ -41,6 +41,7 @@ fun BliziNavHost(container: AppContainer) {
                 toolRegistry = container.toolRegistry,
                 nvidiaApi = container.nvidiaApi,
                 fishAudioApi = container.fishAudioApi,
+                phoneControl = container.phoneControl,
                 log = container.log,
                 onBack = { navController.popBackStack() },
             )

@@ -1,5 +1,7 @@
 package ai.blizi.app
 
+import ai.blizi.core.common.settings.ToolSettings
+import ai.blizi.core.common.settings.ToolPermission
 import ai.blizi.core.common.log.BliziLog
 import ai.blizi.core.data.secrets.SecretStore
 import ai.blizi.core.data.settings.SettingsRepository
@@ -14,6 +16,10 @@ import ai.blizi.feature.voice.PlaybackStats
 import ai.blizi.feature.voice.SpeechInput
 import ai.blizi.feature.voice.SpeechInputEvent
 import ai.blizi.feature.voice.VoiceSpeaker
+import ai.blizi.feature.tools.Tool
+import ai.blizi.feature.tools.ToolOutcome
+import ai.blizi.feature.tools.ToolRegistry
+import ai.blizi.feature.tools.ToolSpec
 import android.content.SharedPreferences
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -25,6 +31,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -79,7 +88,7 @@ class HomeChatViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun newViewModel(): HomeChatViewModel {
+    private fun newViewModel(toolRegistry: ToolRegistry? = null): HomeChatViewModel {
         val client = OkHttpClient.Builder()
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -91,11 +100,12 @@ class HomeChatViewModelTest {
         )
         return HomeChatViewModel(
             repository = repo,
-            brain = BliziBrain(api),
+            brain = BliziBrain(api, toolRegistry = toolRegistry),
             log = log,
             speechInput = speech,
             fishSpeech = fish,
             speaker = speaker,
+            toolRegistry = toolRegistry,
         )
     }
 
@@ -103,6 +113,13 @@ class HomeChatViewModelTest {
         .setResponseCode(200)
         .setHeader("Content-Type", "application/json")
         .setBody("""{"choices":[{"message":{"role":"assistant","content":"$text"}}]}""")
+
+    private fun phoneToolCall(): MockResponse = MockResponse()
+        .setResponseCode(200)
+        .setHeader("Content-Type", "application/json")
+        .setBody(
+            """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"phone_action","arguments":"{}"}}]}}]}""",
+        )
 
     private fun awaitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
         runBlocking {
@@ -131,6 +148,45 @@ class HomeChatViewModelTest {
     )
 
     // ---- speech output ---------------------------------------------------------------------
+
+    @Test
+    fun `chat orb state marks tool execution and returns to thinking after tool completes`() {
+        repo.saveNvidiaApiKey(nvidiaKey)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val tool = object : Tool {
+            override val spec = ToolSpec("phone_action", "Run phone action", buildJsonObject { put("type", "object") })
+            override val defaultPermission = ToolPermission.ASK
+
+            override suspend fun execute(arguments: JsonObject, settings: ToolSettings): ToolOutcome {
+                started.complete(Unit)
+                release.await()
+                return ToolOutcome("Action completed.")
+            }
+        }
+        viewModel = newViewModel(ToolRegistry(listOf(tool)))
+        nvidiaServer.enqueue(phoneToolCall())
+        nvidiaServer.enqueue(chatReply())
+
+        viewModel.onInputChange("Open the app.")
+        viewModel.send()
+        awaitUntil { viewModel.uiState.pendingToolName == "phone_action" }
+        assertFalse(viewModel.uiState.isExecuting)
+        viewModel.respondToToolApproval(allowed = true)
+        runBlocking { withTimeout(5_000) { started.await() } }
+
+        assertTrue(viewModel.uiState.isSending)
+        assertTrue(viewModel.uiState.isExecuting)
+        assertNull(viewModel.uiState.pendingToolName)
+
+        release.complete(Unit)
+        awaitUntil { !viewModel.uiState.isSending && !viewModel.uiState.isExecuting }
+
+        assertFalse(viewModel.uiState.isExecuting)
+        assertEquals(2, nvidiaServer.requestCount)
+        assertTrue(nvidiaServer.takeRequest().body.readUtf8().contains("\"name\":\"phone_action\""))
+        assertTrue(nvidiaServer.takeRequest().body.readUtf8().contains("\"tool_call_id\":\"call-1\""))
+    }
 
     @Test
     fun `unusable fish key falls back to android tts with an honest notice and no key leak`() {

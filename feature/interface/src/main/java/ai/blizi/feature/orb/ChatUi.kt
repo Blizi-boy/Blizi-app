@@ -20,6 +20,8 @@ data class ChatUiState(
     val entries: List<ChatBubble> = emptyList(),
     val input: String = "",
     val isSending: Boolean = false,
+    /** True while an enabled tool is actively running. */
+    val isExecuting: Boolean = false,
     val lastError: String? = null,
     /** True while the microphone is transcribing the user's speech. */
     val isListening: Boolean = false,
