@@ -77,9 +77,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Item slots at the top of the scrolling column before the conversation/panel starts.
-private const val THREAD_HEADER_INDEX = 3
-private const val PREVIEW_PANEL_INDEX = 3
+// Item slots at the top of the scrolling column before the conversation/panel starts
+// (the orb is fixed above the list, outside the scrolling area).
+private const val THREAD_HEADER_INDEX = 2
+private const val PREVIEW_PANEL_INDEX = 2
 
 /**
  * Phase 4 home screen: the photo-orb interface with a real voice and text conversation.
@@ -151,9 +152,9 @@ fun BliziInterfaceScreen(
     }
 
     // Keep the newest message in view as the thread grows, the state panel in view while
-    // previewing, and the top of the page when a conversation is cleared. While Blizi is
-    // listening or speaking the orb itself is brought back into view so its live animation
-    // (and the measured speaking level) is actually visible; when that ends, the newest message
+    // previewing, and the top of the page when a conversation is cleared. The orb is fixed
+    // at the top of the screen outside the scrolling area, so it is always visible; when
+    // listening or speaking the orb remains in view, and when the task ends the newest message
     // returns to view.
     LaunchedEffect(
         showConversation,
@@ -165,10 +166,11 @@ fun BliziInterfaceScreen(
     ) {
         when {
             isPreview -> listState.animateScrollToItem(PREVIEW_PANEL_INDEX)
-            liveListening || liveSpeaking -> listState.animateScrollToItem(0)
+            liveListening || liveSpeaking -> Unit // orb is fixed at top, always visible; no need to scroll
             showConversation -> {
-                val threadItems = 1 + chat.entries.size + (if (chat.isSending) 1 else 0)
-                listState.animateScrollToItem(THREAD_HEADER_INDEX + threadItems - 1)
+                val lastIndex = THREAD_HEADER_INDEX + chat.entries.size +
+                    (if (chat.isSending) 1 else 0)
+                listState.animateScrollToItem(lastIndex)
             }
             else -> listState.scrollToItem(0)
         }
@@ -200,6 +202,20 @@ fun BliziInterfaceScreen(
                 onOpenLogs = onOpenLogs,
             )
 
+            // Orb is fixed at the top, above the scrolling messages area.
+            // It stays in view at all times and never scrolls.
+            OrbHero(
+                mode = mode,
+                isPreview = isPreview,
+                timeState = timeState,
+                audioLevel = audioLevel,
+                setup = setup,
+                onOrbTap = onOrbTap,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp)  // fixed size per Phase 2 spec; matches reference photo proportion
+            )
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -207,17 +223,7 @@ fun BliziInterfaceScreen(
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                item(key = "hero") {
-                    OrbHero(
-                        mode = mode,
-                        isPreview = isPreview,
-                        timeState = timeState,
-                        audioLevel = audioLevel,
-                        setup = setup,
-                        onOrbTap = onOrbTap,
-                    )
-                }
-
+                // Orb item removed; only messages/bubbles/panel scroll below.
                 item(key = "phase-label") {
                     Text(
                         text = if (isPreview) {
