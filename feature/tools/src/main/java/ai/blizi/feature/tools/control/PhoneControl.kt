@@ -28,8 +28,8 @@ class PhoneControl(
         serviceHolder.attach(service)
     }
 
-    fun detach() {
-        serviceHolder.detach()
+    fun detach(service: AccessibilityService) {
+        serviceHolder.detach(service)
     }
 
     fun isEnabledInSettings(): Boolean {
@@ -59,10 +59,14 @@ class PhoneControl(
     }
 }
 
+/** Receives AccessibilityService lifecycle callbacks from the application. */
+interface AccessibilityServiceLifecycle {
+    fun onAccessibilityServiceConnected(service: AccessibilityService)
+    fun onAccessibilityServiceDisconnected(service: AccessibilityService)
+}
+
 /** Holds the AccessibilityService instance and lifecycle. */
-class ServiceHolder(
-    private val scope: CoroutineScope,
-) {
+class ServiceHolder {
     private val assistant = AssistantPresence()
     private val _service = MutableStateFlow<AccessibilityService?>(null)
     val service: StateFlow<AccessibilityService?> = _service.asStateFlow()
@@ -74,9 +78,11 @@ class ServiceHolder(
         assistant.onShown()
     }
 
-    fun detach() {
-        _service.value = null
-        assistant.onHidden()
+    fun detach(service: AccessibilityService) {
+        if (_service.value === service) {
+            _service.value = null
+            assistant.onHidden()
+        }
     }
 
     fun getAssistant(): AssistantPresence = assistant

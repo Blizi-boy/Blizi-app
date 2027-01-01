@@ -9,10 +9,17 @@ class BliziAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        (application as? AccessibilityServiceLifecycle)?.onAccessibilityServiceConnected(this)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        (application as? AccessibilityServiceLifecycle)?.onAccessibilityServiceDisconnected(this)
         return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        (application as? AccessibilityServiceLifecycle)?.onAccessibilityServiceDisconnected(this)
+        super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {

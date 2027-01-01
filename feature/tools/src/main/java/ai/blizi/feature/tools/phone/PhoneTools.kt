@@ -187,7 +187,7 @@ class PhoneActionTool(
         parameters = PhoneActionSchema.parameters(),
     )
 
-    override val defaultPermission: ToolPermission = ToolPermission.ASK
+    override val defaultPermission: ToolPermission = ToolPermission.AUTO
 
     override val timeoutMs: Long = 240_000L
 

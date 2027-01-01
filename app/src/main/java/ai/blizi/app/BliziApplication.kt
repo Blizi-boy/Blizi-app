@@ -1,13 +1,15 @@
 package ai.blizi.app
 
 import ai.blizi.core.common.BliziInfo
+import ai.blizi.feature.tools.control.AccessibilityServiceLifecycle
+import android.accessibilityservice.AccessibilityService
 import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class BliziApplication : Application() {
+class BliziApplication : Application(), AccessibilityServiceLifecycle {
     lateinit var container: AppContainer
         private set
 
@@ -19,5 +21,13 @@ class BliziApplication : Application() {
         appScope.launch {
             container.log.info("App", "${BliziInfo.NAME} ${BliziInfo.VERSION} (Phase ${BliziInfo.PHASE}) started")
         }
+    }
+
+    override fun onAccessibilityServiceConnected(service: AccessibilityService) {
+        container.phoneControl.attach(service)
+    }
+
+    override fun onAccessibilityServiceDisconnected(service: AccessibilityService) {
+        container.phoneControl.detach(service)
     }
 }

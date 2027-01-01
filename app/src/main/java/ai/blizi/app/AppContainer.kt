@@ -55,7 +55,7 @@ class AppContainer(context: Context) {
     }
 
     /** Holds the AccessibilityService instance and lifecycle. */
-    val serviceHolder: ServiceHolder by lazy { ServiceHolder(appContext) }
+    val serviceHolder: ServiceHolder by lazy { ServiceHolder() }
 
     /** Phone control orchestrator backed by BliziAccessibilityService. */
     val phoneControl: PhoneControl by lazy {
