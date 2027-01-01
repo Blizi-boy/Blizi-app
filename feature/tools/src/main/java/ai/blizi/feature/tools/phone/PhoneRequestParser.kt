@@ -58,16 +58,16 @@ object PhoneRequestParser {
                 submit = optBoolean(args, "submit") ?: false,
             )
             "scroll" -> PhoneActionScroll(
-                direction = directionOrNull(args),
+                direction = directionOrNull(args) ?: SwipeDirection.DOWN,
                 target = targetOrNull(args),
             )
             "scroll_to" -> PhoneActionScrollTo(
-                selector = selectorOrNull(args),
-                direction = directionOrNull(args),
+                selector = selectorOrNull(args) ?: ElementSelector(null, null, null, false, null),
+                direction = directionOrNull(args) ?: SwipeDirection.DOWN,
                 maxSwipes = optInt(args, "max_swipes") ?: 10,
             )
             "swipe" -> PhoneActionSwipe(
-                spec = swipeSpecOrNull(args),
+                spec = swipeSpecOrNull(args) ?: SwipeSpec(0, 0, 0, 0),
             )
             "drag" -> PhoneActionDrag(
                 path = dragPathOrNull(args),
@@ -84,11 +84,11 @@ object PhoneRequestParser {
             )
             "show_user" -> PhoneActionShowUser
             "wait" -> PhoneActionWait(
-                millis = optInt(args, "ms") ?: 1000,
+                millis = optInt(args, "ms")?.toLong() ?: 1000L,
             )
             "wait_for" -> PhoneActionWaitFor(
                 condition = waitConditionOrNull(args),
-                timeoutMs = optInt(args, "timeout_ms") ?: 10_000,
+                timeoutMs = optInt(args, "timeout_ms")?.toLong() ?: 10_000L,
             )
             else -> throw ToolArgumentException("Unknown action: $actionName. Available: $ACTIONS")
         }
@@ -112,11 +112,11 @@ object PhoneRequestParser {
     private fun requireString(obj: JsonObject, name: String): String =
         optString(obj, name) ?: throw ToolArgumentException("A non-empty string parameter '$name' is required")
 
-    private fun targetOrNull(args: JsonObject): Target? {
+    private fun targetOrNull(args: JsonObject): ai.blizi.feature.tools.control.Target? {
         val element = optInt(args, "element")
-        if (element != null) return Target.Numbered(element)
+        if (element != null) return ai.blizi.feature.tools.control.Target.Numbered(element)
         val selector = selectorOrNull(args)
-        if (selector != null) return Target.Selected(selector)
+        if (selector != null) return ai.blizi.feature.tools.control.Target.Selected(selector)
         return null
     }
 
@@ -184,7 +184,7 @@ object PhoneRequestParser {
             "text_visible" -> WaitCondition.TextVisible(requireString(args, "text"))
             "text_gone" -> WaitCondition.TextGone(requireString(args, "text"))
             "app" -> WaitCondition.AppInFront(requireString(args, "package"))
-            "idle" -> WaitCondition.Idle(optInt(args, "quiet_ms") ?: 400)
+            "idle" -> WaitCondition.Idle(optInt(args, "quiet_ms")?.toLong() ?: 400L)
             "screen_changed" -> WaitCondition.ScreenChanged
             else -> WaitCondition.TextVisible(requireString(args, "text"))
         }

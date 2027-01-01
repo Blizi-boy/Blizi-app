@@ -1,12 +1,16 @@
 package ai.blizi.feature.voice
 
 import ai.blizi.core.common.log.ConnectionResult
+import android.util.Log
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -175,48 +179,118 @@ class FishAudioApi(
             put("latency", ttsLatency)
         }.toString()
 
+        val models = (listOf(ttsModel) + TTS_FALLBACK_MODELS).distinct()
+        var lastFailure: FishSpeechResult.Failure? = null
+        for (model in models) {
+            val startedAt = System.nanoTime()
+            val attempt = synthesizeWithModel(key, payload, model)
+            when (val result = attempt.result) {
+                is FishSpeechResult.Audio -> {
+                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+                    runCatching { Log.i(LOG_TAG, "FishAudio TTS success: model=$model elapsedMs=$elapsedMs") }
+                    return result
+                }
+                is FishSpeechResult.Failure -> {
+                    if (attempt.httpCode == 401 || attempt.httpCode == 403) return result
+                    if (!attempt.shouldTryNextModel()) return result
+                    lastFailure = result
+                }
+            }
+        }
+
+        val failure = lastFailure
+            ?: return FishSpeechResult.Failure(
+                "Fish Audio could not synthesize speech with any available TTS model.",
+                FishSpeechResult.Failure.Kind.OTHER,
+            )
+        return FishSpeechResult.Failure(
+            "Fish Audio could not synthesize speech with any available TTS model. ${failure.reason}",
+            failure.kind,
+        )
+    }
+
+    private suspend fun synthesizeWithModel(key: String, payload: String, model: String): TtsAttempt {
         val request = Request.Builder()
             .url(ttsUrl)
             .header("Authorization", "Bearer $key")
             .header("Accept", "audio/pcm")
-            .header("model", ttsModel)
+            .header("model", model)
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
-
+        val modelTimeoutMs = TTS_MODEL_TIMEOUTS_MS[model] ?: DEFAULT_TTS_TIMEOUT_MS
+        val callTimeoutMs = client.callTimeoutMillis
+            .takeIf { it > 0 }
+            ?.toLong()
+            ?.coerceAtMost(modelTimeoutMs)
+            ?: modelTimeoutMs
+        val attemptClient = client.newBuilder()
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
         val response = try {
-            client.newCall(request).await()
+            attemptClient.newCall(request).await()
         } catch (e: IOException) {
-            return FishSpeechResult.Failure(networkMessage(e), FishSpeechResult.Failure.Kind.NETWORK)
+            currentCoroutineContext().ensureActive()
+            return TtsAttempt(
+                FishSpeechResult.Failure(networkMessage(e), FishSpeechResult.Failure.Kind.NETWORK),
+            )
         }
 
-        return response.use { res ->
-            val contentType = res.header("Content-Type").orEmpty()
-            if (res.code !in 200..299) {
-                val errorCode = res.header("x-fish-error-code").orEmpty()
-                val body = runCatching { res.body?.string().orEmpty() }.getOrDefault("").take(MAX_ERROR_BODY)
-                // Redact on a body large enough to contain the whole key before any shortening.
-                return@use FishSpeechResult.Failure(
-                    reason = ttsHttpFailure(res.code, body, key, errorCode),
-                    kind = ttsFailureKind(res.code, errorCode),
-                )
+        return try {
+            response.use { res ->
+                val contentType = res.header("Content-Type").orEmpty()
+                if (res.code !in 200..299) {
+                    val errorCode = res.header("x-fish-error-code").orEmpty()
+                    val body = res.body?.string().orEmpty().take(MAX_ERROR_BODY)
+                    // Redact on a body large enough to contain the whole key before any shortening.
+                    return@use TtsAttempt(
+                        result = FishSpeechResult.Failure(
+                            reason = ttsHttpFailure(res.code, body, key, errorCode),
+                            kind = ttsFailureKind(res.code, errorCode),
+                        ),
+                        httpCode = res.code,
+                    )
+                }
+                if (contentType.startsWith("application/json", ignoreCase = true) ||
+                    contentType.startsWith("text/", ignoreCase = true)
+                ) {
+                    return@use TtsAttempt(
+                        result = FishSpeechResult.Failure(
+                            "Fish Audio returned text instead of speech audio.",
+                            FishSpeechResult.Failure.Kind.OTHER,
+                        ),
+                        httpCode = res.code,
+                    )
+                }
+                val bytes = res.body?.bytes() ?: ByteArray(0)
+                val usable = (bytes.size / 2) * 2
+                if (usable == 0) {
+                    return@use TtsAttempt(
+                        result = FishSpeechResult.Failure(
+                            "Fish Audio returned no audio.",
+                            FishSpeechResult.Failure.Kind.EMPTY_AUDIO,
+                        ),
+                        httpCode = res.code,
+                    )
+                }
+                TtsAttempt(FishSpeechResult.Audio(pcm = bytes.copyOf(usable), sampleRate = pcmSampleRate), res.code)
             }
-            if (contentType.startsWith("application/json", ignoreCase = true) ||
-                contentType.startsWith("text/", ignoreCase = true)
-            ) {
-                return@use FishSpeechResult.Failure(
-                    "Fish Audio returned text instead of speech audio.",
-                    FishSpeechResult.Failure.Kind.OTHER,
-                )
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            TtsAttempt(FishSpeechResult.Failure(networkMessage(e), FishSpeechResult.Failure.Kind.NETWORK))
+        }
+    }
+
+    private data class TtsAttempt(val result: FishSpeechResult, val httpCode: Int? = null) {
+        fun shouldTryNextModel(): Boolean {
+            val failure = result as? FishSpeechResult.Failure ?: return false
+            return when {
+                httpCode != null && httpCode in setOf(402, 404, 429) -> true
+                httpCode != null && httpCode in 500..599 -> true
+                httpCode != null && httpCode in 200..299 -> true
+                failure.kind == FishSpeechResult.Failure.Kind.NETWORK -> true
+                failure.kind == FishSpeechResult.Failure.Kind.EMPTY_AUDIO -> true
+                else -> false
             }
-            val bytes = res.body?.bytes() ?: ByteArray(0)
-            val usable = (bytes.size / 2) * 2
-            if (usable == 0) {
-                return@use FishSpeechResult.Failure(
-                    "Fish Audio returned no audio.",
-                    FishSpeechResult.Failure.Kind.EMPTY_AUDIO,
-                )
-            }
-            FishSpeechResult.Audio(pcm = bytes.copyOf(usable), sampleRate = pcmSampleRate)
         }
     }
 
@@ -244,7 +318,7 @@ class FishAudioApi(
         )
 
     private fun networkMessage(e: IOException): String =
-        if (e is SocketTimeoutException) {
+        if (e is SocketTimeoutException || e is InterruptedIOException) {
             "Fish Audio took too long to answer. Check your connection and try again."
         } else {
             "Could not reach Fish Audio (${e.javaClass.simpleName}). Check the connection and try again."
@@ -313,20 +387,20 @@ class FishAudioApi(
     companion object {
         const val DEFAULT_BASE_URL = "https://api.fish.audio"
 
-        /**
-         * S3 Pro Free is the same TTS model at $0 under fair-use limits, so the voice loop works
-         * even on a zero-balance account. Switch to "s3-pro" for production use.
-         */
-        const val DEFAULT_TTS_MODEL = "s3-pro-free"
-        /**
-         * Default TTS latency preset. "normal" is used instead of "balanced" because the app does
-         * not stream audio (it waits for the full response before playback), so a preset tuned for
-         * complete-turn synthesis is preferred over one tuned for first-byte streaming.
-         */
-        const val DEFAULT_TTS_LATENCY = "normal"
+        const val DEFAULT_TTS_MODEL = "s3-pro"
+        const val DEFAULT_TTS_LATENCY = "balanced"
         const val REQUEST_FORMAT = "pcm"
         const val DEFAULT_PCM_SAMPLE_RATE = 24000
 
+        private const val LOG_TAG = "FishAudio"
+        private const val DEFAULT_TTS_TIMEOUT_MS = 20_000L
+        private val TTS_FALLBACK_MODELS = listOf("s3-pro", "s2.1-pro", "s2.1-pro-free", "s3-pro-free")
+        private val TTS_MODEL_TIMEOUTS_MS = mapOf(
+            "s3-pro" to 20_000L,
+            "s2.1-pro" to 20_000L,
+            "s2.1-pro-free" to 16_000L,
+            "s3-pro-free" to 16_000L,
+        )
         private const val MAX_TITLE_LENGTH = 48
         private const val MAX_SERVER_DETAIL = 80
         // Large enough that a reflected key cannot be cut in half before redaction.

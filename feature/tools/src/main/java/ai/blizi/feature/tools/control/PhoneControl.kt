@@ -34,7 +34,7 @@ class PhoneControl(
 
     fun isEnabledInSettings(): Boolean {
         val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-        val component = ComponentName(context, serviceHolder.serviceComponent)
+        val component = serviceHolder.serviceComponent
         return enabled.split(':').any { ComponentName.unflattenFromString(it) == component }
     }
 

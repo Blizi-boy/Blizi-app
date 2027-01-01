@@ -8,6 +8,7 @@ import ai.blizi.core.ui.components.BliziTopBar
 import ai.blizi.core.ui.components.StatusBadge
 import ai.blizi.core.ui.theme.BliziPalette
 import ai.blizi.feature.brain.NvidiaApi
+import ai.blizi.feature.tools.control.PhoneControl
 import ai.blizi.feature.voice.FishAudioApi
 import android.content.Intent
 import android.provider.Settings
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +42,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,14 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -63,6 +64,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 @Composable
 fun SettingsRoute(
     repository: SettingsRepository,
+    phoneControl: PhoneControl,
     nvidiaApi: NvidiaApi,
     fishAudioApi: FishAudioApi,
     log: BliziLog,
@@ -70,7 +72,7 @@ fun SettingsRoute(
 ) {
     val viewModel: SettingsViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { SettingsViewModel(repository, nvidiaApi, fishAudioApi, log) }
+            initializer { SettingsViewModel(repository, nvidiaApi, fishAudioApi, log, phoneControl) }
         },
     )
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -117,6 +119,7 @@ private fun SettingsScreen(
     onAddressChange: (String) -> Unit,
     onSaveAddress: () -> Unit,
 ) {
+    val context = LocalContext.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { BliziTopBar(title = "Settings", onBack = onBack) },
@@ -155,17 +158,40 @@ private fun SettingsScreen(
                 onClear = onClearFishKey,
             )
 
+            PhoneControlCard(
+                connected = state.phoneControlConnected,
+                onOpenSettings = {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                },
+            )
+
             AddressCard(
                 state = state,
                 onAddressChange = onAddressChange,
                 onSaveAddress = onSaveAddress,
             )
 
-            PhoneControlCard()
-
             AboutCard()
 
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun PhoneControlCard(
+    connected: Boolean,
+    onOpenSettings: () -> Unit,
+) {
+    SettingsCard(
+        title = "Phone Control (Accessibility)",
+        subtitle = "Connect Blizi's Accessibility service to inspect and control your phone.",
+        badge = {
+            StatusBadge(if (connected) "Enabled" else "Not enabled", active = connected)
+        },
+    ) {
+        OutlinedButton(onClick = onOpenSettings) {
+            Text("Open Accessibility settings")
         }
     }
 }
@@ -320,26 +346,8 @@ private fun AboutCard() {
     SettingsCard(
         title = "${BliziInfo.NAME} ${BliziInfo.VERSION} · Phase ${BliziInfo.PHASE}",
         subtitle = "Photo-orb interface with six animated states, text chat with the NVIDIA brain, " +
-            "voice: speech to text in, Fish Audio speech out with Android TTS as fallback, and phone actions.",
+            "voice replies, and phone tools through Android Accessibility when enabled.",
     ) {}
-}
-
-@Composable
-private fun PhoneControlCard() {
-    val context = LocalContext.current
-    SettingsCard(
-        title = "Phone control",
-        subtitle = "Enable Blizi's Accessibility service to let phone actions interact with your screen.",
-    ) {
-        Button(
-            onClick = {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            },
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            Text("Open Accessibility settings")
-        }
-    }
 }
 
 @Composable

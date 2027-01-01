@@ -4,9 +4,13 @@ import ai.blizi.core.common.settings.ToolPermission
 import ai.blizi.core.common.settings.ToolSettings
 import ai.blizi.feature.tools.AttachmentStore
 import ai.blizi.feature.tools.ContextualTool
+import ai.blizi.feature.tools.ToolArgumentException
 import ai.blizi.feature.tools.ToolContext
 import ai.blizi.feature.tools.ToolOutcome
 import ai.blizi.feature.tools.ToolSpec
+import ai.blizi.feature.tools.optionalBoolean
+import ai.blizi.feature.tools.optionalInt
+import ai.blizi.feature.tools.optionalString
 import ai.blizi.feature.tools.control.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject

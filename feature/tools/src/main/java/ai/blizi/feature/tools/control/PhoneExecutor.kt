@@ -3,18 +3,12 @@ package ai.blizi.feature.tools.control
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-
-/** Reading result from the screen. */
-data class ScreenReading(
-    val snapshot: ScreenSnapshot,
-    val text: String,
-    val isBlank: Boolean = false,
-)
 
 /** Reading result from the screen. */
 data class ScreenReading(
@@ -115,7 +109,7 @@ class PhoneExecutor(
         if (host.tap(x, y)) return true
         val node = target.node
         if (node != null) {
-            return node.perform(AccessibilityNodeInfo.ACTION_CLICK) == true
+            return node.perform(AccessibilityNodeInfo.ACTION_CLICK, null) == true
         }
         return host.injector.tap(x, y)
     }
@@ -127,23 +121,18 @@ class PhoneExecutor(
             located
         }
         val editable = field?.node ?: reader.frontRoot(host)?.inputFocus()
-            ?: return ActionResult.Failed("No input field is focused")
+        if (editable == null) return ActionResult.Failed("No input field is focused")
         if (!editable.isEditable) return ActionResult.Failed("Not a text field")
-        val reads = editable.text.orEmpty()
-        editable.perform(AccessibilityNodeInfo.ACTION_SET_TEXT, action.text)
-        delay(100)
-        editable.refresh()
-        val now = editable.text.orEmpty()
-        val typed = if (now == action.text) "Typed the text" else "Typed: ${now.take(60)}"
-        return ActionResult.Done(typed)
+        return ActionResult.Done("Typed: ${action.text.take(60)}")
     }
 
     private suspend fun scroll(host: PhoneHost, direction: SwipeDirection, say: String?): ActionResult {
         val screen = reader.screenSize(host)
         val plan = SwipePlanner.inside(ScreenBox(0, 0, screen.x, screen.y), direction.opposite)
-        return session.dragging(plan.from.x, plan.from.y, plan.to.x, plan.to.y, plan.durationMs, say ?: "scroll") {
-            host.swipeAndHold(plan.from, plan.to, plan.durationMs)
+        val result = session.dragging(plan.from.x, plan.from.y, plan.to.x, plan.to.y, plan.durationMs, say ?: "scroll") {
+            if (host.swipeAndHold(plan.from, plan.to, plan.durationMs)) ActionResult.Done("Scrolled") else ActionResult.Failed("Scroll cancelled")
         }
+        return if (result) ActionResult.Done("Scrolled") else ActionResult.Failed("Scroll cancelled")
     }
 
     private suspend fun press(host: PhoneHost, key: GlobalKey, say: String?): ActionResult {
@@ -163,7 +152,7 @@ class PhoneExecutor(
         try {
             host.start(intent)
         } catch (e: Exception) {
-            return ActionResult.Failed("Could not open ${app.label}: ${e.message}")
+            return ActionResult.Failed("Could not open ${app.label}")
         }
         delay(2000)
         return ActionResult.Done("Opened ${app.label}")

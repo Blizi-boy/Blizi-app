@@ -49,6 +49,7 @@ class BliziBrain(
         toolSettings: ToolSettings = ToolSettings(),
         onApprove: suspend (ToolCall) -> Boolean = { false },
         maxToolRounds: Int = 5,
+        onToolExecution: suspend (Boolean) -> Unit = {},
     ): ChatResult {
         val key = apiKey?.trim().orEmpty()
         if (key.isEmpty()) {
@@ -58,16 +59,15 @@ class BliziBrain(
         if (prepared.isEmpty()) {
             return ChatResult.Failure("There is nothing to send yet.")
         }
-        val systemPrompt = BliziPersonality.systemPrompt(addressName, now)
-
         val toolSpecs = toolRegistry?.specs(toolSettings) ?: emptyList()
-        var turns = prepared.toMutableList()
+        val systemPrompt = BliziPersonality.systemPrompt(addressName, now, toolSpecs)
+        val turns = prepared.toMutableList()
 
         // ---- Primary model ------------------------------------------------------------------
 
         val primary = runModelWithTools(
             key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
-            toolSettings, onApprove,
+            toolSettings, onApprove, onToolExecution,
         )
 
         when (primary) {
@@ -79,7 +79,7 @@ class BliziBrain(
                 if (retryable) {
                     val retry = runModelWithTools(
                         key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
-                        toolSettings, onApprove,
+                        toolSettings, onApprove, onToolExecution,
                     )
                     when (retry) {
                         is NvidiaChatOutcome.Success -> return ChatResult.Reply(retry.text.trim(), primaryModel)
@@ -105,7 +105,7 @@ class BliziBrain(
 
         return when (val fallback = runModelWithTools(
             key, systemPrompt, turns, toolSpecs, fallbackModel, maxToolRounds,
-            toolSettings, onApprove,
+            toolSettings, onApprove, onToolExecution,
         )) {
             is NvidiaChatOutcome.Success -> ChatResult.Reply(
                 text = fallback.text.trim(),
@@ -133,18 +133,20 @@ class BliziBrain(
         maxToolRounds: Int,
         toolSettings: ToolSettings,
         onApprove: suspend (ToolCall) -> Boolean,
+        onToolExecution: suspend (Boolean) -> Unit,
     ): NvidiaChatOutcome {
         var currentTurns = turns.toMutableList()
         var outcome = api.chatWithTools(apiKey, systemPrompt, currentTurns, toolSpecs, model)
+        var round = 1
 
-        for (round in 0..maxToolRounds) {
+        while (true) {
             when (outcome) {
                 is NvidiaChatOutcome.Success -> return outcome
                 is NvidiaChatOutcome.Failure -> return outcome
                 is NvidiaChatOutcome.ToolCalls -> {
                     // Execute each tool call
                     val executed = outcome.calls.map { call ->
-                        executeToolCall(call, toolSettings, onApprove)
+                        executeToolCall(call, toolSettings, onApprove, onToolExecution)
                     }
 
                     // Append assistant turn with tool calls
@@ -161,9 +163,12 @@ class BliziBrain(
                         )
                     }
 
-                    // If all tools endTurn, one more model round lets it summarize results
+                    // End-turn tools return their result directly; other tools continue the loop.
                     val allEndTurn = outcome.calls.all { toolRegistry?.endsTurn(it) == true }
-                    if (!allEndTurn || round >= maxToolRounds) {
+                    if (allEndTurn) {
+                        return NvidiaChatOutcome.Success(executed.joinToString("\n") { it.second.content })
+                    }
+                    if (round >= maxToolRounds) {
                         return NvidiaChatOutcome.Failure(
                             "Tool results need another model round but the limit was reached.",
                             NvidiaChatOutcome.Failure.Kind.OTHER,
@@ -172,14 +177,10 @@ class BliziBrain(
 
                     // Call the model again with tool results in the conversation
                     outcome = api.chatWithTools(apiKey, systemPrompt, currentTurns, toolSpecs, model)
+                    round++
                 }
             }
         }
-
-        return NvidiaChatOutcome.Failure(
-            "Tool loop ended without a text answer.",
-            NvidiaChatOutcome.Failure.Kind.OTHER,
-        )
     }
 
     /**
@@ -190,6 +191,7 @@ class BliziBrain(
         call: ToolCall,
         toolSettings: ToolSettings,
         onApprove: suspend (ToolCall) -> Boolean,
+        onToolExecution: suspend (Boolean) -> Unit,
     ): Pair<ToolCall, ToolOutcome> {
         val registry = toolRegistry ?: return call to ToolOutcome.error("No tool registry is available.")
 
@@ -205,7 +207,12 @@ class BliziBrain(
         }
 
         val context = ToolContext(chatId = "", callId = call.id)
-        val outcome = registry.run(call, toolSettings, context)
+        onToolExecution(true)
+        val outcome = try {
+            registry.run(call, toolSettings, context)
+        } finally {
+            onToolExecution(false)
+        }
         return call to outcome
     }
 

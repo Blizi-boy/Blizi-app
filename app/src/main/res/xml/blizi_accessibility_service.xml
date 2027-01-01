@@ -4,8 +4,7 @@
     android:settingsActivity="ai.blizi.app.MainActivity"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
-    android:accessibilityFlags="flagReportWindowIds|flagRequestEnhancedWebAccessibility"
+    android:canPerformGestures="true"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewFocused|typeViewClicked|typeViewTextChanged"
     android:notificationTimeout="100"
-    android:canPerformGestures="true"
     />

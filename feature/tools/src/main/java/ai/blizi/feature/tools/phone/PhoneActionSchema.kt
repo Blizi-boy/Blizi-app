@@ -3,6 +3,8 @@ package ai.blizi.feature.tools.phone
 import ai.blizi.feature.tools.control.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -38,12 +40,20 @@ object PhoneActionSchema {
             })
             put("observe", buildJsonObject {
                 put("type", "string")
-                put("enum", listOf("screen", "changes", "screenshot", "none"))
+                put("enum", buildJsonArray {
+                    add(JsonPrimitive("screen"))
+                    add(JsonPrimitive("changes"))
+                    add(JsonPrimitive("screenshot"))
+                    add(JsonPrimitive("none"))
+                })
                 put("description", "What to observe after executing: screen (full read), changes (diff only), screenshot (image), none")
             })
             put("on_error", buildJsonObject {
                 put("type", "string")
-                put("enum", listOf("stop", "continue"))
+                put("enum", buildJsonArray {
+                    add(JsonPrimitive("stop"))
+                    add(JsonPrimitive("continue"))
+                })
                 put("description", "Whether to stop on first error or continue")
             })
             put("return_to_chat", buildJsonObject {

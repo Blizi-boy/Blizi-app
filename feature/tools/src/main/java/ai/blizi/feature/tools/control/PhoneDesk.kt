@@ -44,7 +44,7 @@ class PhoneDesk(    private val context: Context,
         return session.withOverlayHidden { screenshots.capture(active, area, numbered) }
     }
 
-    override suspend fun run(request: PhoneRequest): PhoneReport? = run(request, guard = null)
+    suspend fun run(request: PhoneRequest): PhoneReport? = run(request, guard = null)
 
     suspend fun run(request: PhoneRequest, guard: ActionGuard?): PhoneReport? = host()?.let { executor.run(it, request, guard) }
 

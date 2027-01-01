@@ -1,0 +1,12 @@
+.gradle/
+build/
+/local.properties
+/.idea/
+*.iml
+/keystore/
+.kotlin/
+dist/
+__pycache__/
+/native/asr/target/
+/native/cli/target/
+.cxx/
