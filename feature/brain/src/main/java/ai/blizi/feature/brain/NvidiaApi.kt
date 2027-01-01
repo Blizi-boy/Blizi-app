@@ -13,6 +13,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -38,10 +39,11 @@ import okhttp3.Response
  * The API key is only ever placed in the Authorization header. It is never logged and never
  * included in a [ConnectionResult] or any chat outcome.
  *
- * On 2026-12-25 `z-ai/glm-5.3-flash` accepted requests on the phone but never returned
- * response headers (it hung until timeout over both h2 and http/1.1), while
- * `qwen/qwen4-35b-a3b` answered in about a second on the same connection. The live chat/test
- * model is therefore qwen, with a second live model as fallback for empty/unreadable replies.
+ * On 2027-01-01 `qwen/qwen4-35b-a3b` and `google/gemma-3-12b-it` were still listed by
+ * `/v1/models`, but chat completions returned HTTP 404 ("Function ... not found for account")
+ * for the user's key. `nvidia/nemotron-3.5-lightning-30b-a3b` answered in about a second when
+ * `chat_template_kwargs.enable_thinking` was false; `poolside/laguna-xs-2.1` answered cleanly
+ * with standard parameters and is the fallback.
  */
 class NvidiaApi(
     private val client: OkHttpClient = defaultClient(),
@@ -70,6 +72,7 @@ class NvidiaApi(
             )
             put("max_tokens", 4)
             put("temperature", 0)
+            applyThinkingOff(testModel)
             put("stream", false)
         }.toString()
 
@@ -128,6 +131,7 @@ class NvidiaApi(
             )
             put("max_tokens", maxTokens)
             put("temperature", DEFAULT_CHAT_TEMPERATURE)
+            applyThinkingOff(model)
             put("stream", false)
         }.toString()
 
@@ -151,6 +155,19 @@ class NvidiaApi(
         .header("Accept", "application/json")
         .post(payload.toRequestBody(JSON_MEDIA_TYPE))
         .build()
+
+    /**
+     * Some reasoning models spend the whole token budget on hidden reasoning and leave
+     * `message.content` empty unless thinking is switched off in the chat template.
+     */
+    private fun JsonObjectBuilder.applyThinkingOff(model: String) {
+        if (model in THINKING_OFF_MODELS) {
+            put(
+                "chat_template_kwargs",
+                buildJsonObject { put("enable_thinking", false) },
+            )
+        }
+    }
 
     private fun interpret(code: Int): ConnectionResult = when {
         code in 200..299 -> ConnectionResult.Success("Connected. $testModel responded.")
@@ -223,12 +240,18 @@ class NvidiaApi(
     companion object {
         const val DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-        /** Live model used for the credential ping and for normal chat (checked 2026-12-25). */
-        const val DEFAULT_TEST_MODEL = "qwen/qwen4-35b-a3b"
+        /** Live model used for the credential ping and for normal chat (checked 2027-01-01). */
+        const val DEFAULT_TEST_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
         const val DEFAULT_CHAT_MODEL = DEFAULT_TEST_MODEL
 
         /** Secondary live model tried when the primary reply is empty, unreadable or unavailable. */
-        const val DEFAULT_FALLBACK_MODEL = "google/gemma-3-12b-it"
+        const val DEFAULT_FALLBACK_MODEL = "poolside/laguna-xs-2.1"
+
+        /**
+         * Models that put the answer in hidden reasoning tokens unless thinking is disabled.
+         * The lightning model returns no visible content with its default chat template.
+         */
+        private val THINKING_OFF_MODELS = setOf(DEFAULT_CHAT_MODEL)
 
         const val DEFAULT_CHAT_MAX_TOKENS = 400
         private const val DEFAULT_CHAT_TEMPERATURE = 0.6

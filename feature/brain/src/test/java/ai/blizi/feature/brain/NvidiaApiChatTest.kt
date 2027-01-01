@@ -81,6 +81,40 @@ class NvidiaApiChatTest {
     }
 
     @Test
+    fun `reasoning model is asked to turn thinking off`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(completion("Hello, Sir!")))
+
+        val outcome = api().chat(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Hi")),
+            model = NvidiaApi.DEFAULT_CHAT_MODEL,
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.Success)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"model\":\"${NvidiaApi.DEFAULT_CHAT_MODEL}\""))
+        assertTrue(body.contains("\"chat_template_kwargs\":{\"enable_thinking\":false}"))
+    }
+
+    @Test
+    fun `non-reasoning model request has no thinking override`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(completion("Hello!")))
+
+        val outcome = api().chat(
+            apiKey = testKey,
+            systemPrompt = "SYSTEM",
+            turns = listOf(ChatTurn(ChatRole.USER, "Hi")),
+            model = NvidiaApi.DEFAULT_FALLBACK_MODEL,
+        )
+
+        assertTrue(outcome is NvidiaChatOutcome.Success)
+        val body = server.takeRequest().body.readUtf8()
+        assertFalse(body.contains("chat_template_kwargs"))
+        assertFalse(body.contains("enable_thinking"))
+    }
+
+    @Test
     fun `blank content is reported as an empty reply`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(completion("   \n ")))
 

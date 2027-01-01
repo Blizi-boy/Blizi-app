@@ -58,6 +58,25 @@ class NvidiaApiTest {
     }
 
     @Test
+    fun `verification of the default chat model also turns thinking off`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"cmpl-1","choices":[]}"""))
+
+        val result = NvidiaApi(
+            client = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(4, TimeUnit.SECONDS)
+                .build(),
+            baseUrl = server.url("/v1").toString(),
+        ).verifyKey(testKey)
+
+        assertTrue(result is ConnectionResult.Success)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"model\":\"${NvidiaApi.DEFAULT_CHAT_MODEL}\""))
+        assertTrue(body.contains("\"chat_template_kwargs\":{\"enable_thinking\":false}"))
+    }
+
+    @Test
     fun `401 is reported as rejected key and never leaks the key`() = runTest {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"status":401,"title":"Unauthorized"}"""))
 
