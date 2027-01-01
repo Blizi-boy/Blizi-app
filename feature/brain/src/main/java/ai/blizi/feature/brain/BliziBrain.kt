@@ -69,6 +69,8 @@ class BliziBrain(
 
         // ---- Primary model ------------------------------------------------------------------
 
+        log.logBrainInfo("Calling primary model: $primaryModel with ${toolSpecs.size} tool(s)")
+
         val primary = runModelWithTools(
             key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
             toolSettings, onApprove, onToolExecution, log,
@@ -77,9 +79,15 @@ class BliziBrain(
         when (primary) {
             is NvidiaChatOutcome.Success -> return ChatResult.Reply(primary.text.trim(), primaryModel)
             is NvidiaChatOutcome.Failure -> {
-                // Retry once on transient failures
+                log.logBrainWarn("Primary model $primaryModel failed: ${primary.reason}")
+                // Retry once on transient failures; also try fallback on network errors (timeouts) and model unavailable.
                 val retryable = primary.kind == NvidiaChatOutcome.Failure.Kind.EMPTY_REPLY ||
                     primary.kind == NvidiaChatOutcome.Failure.Kind.UNREADABLE_REPLY
+                // Fallback on: model unavailable, network errors, or 503 Service Unavailable (transient).
+                // Other 5xx (like 500) and 429 are NOT fallback - they fail immediately per test expectations.
+                val tryFallback = primary.kind == NvidiaChatOutcome.Failure.Kind.MODEL_UNAVAILABLE ||
+                    primary.kind == NvidiaChatOutcome.Failure.Kind.NETWORK ||
+                    (primary.kind == NvidiaChatOutcome.Failure.Kind.SERVICE && primary.httpCode == 503)
                 if (retryable) {
                     val retry = runModelWithTools(
                         key, systemPrompt, turns, toolSpecs, primaryModel, maxToolRounds,
@@ -88,13 +96,15 @@ class BliziBrain(
                     when (retry) {
                         is NvidiaChatOutcome.Success -> return ChatResult.Reply(retry.text.trim(), primaryModel)
                         is NvidiaChatOutcome.Failure -> {
-                            // Try fallback below
+                            log.logBrainWarn("Primary model retry also failed: ${retry.reason}")
+                            // After retry fails, try fallback regardless of original failure type
                         }
                         is NvidiaChatOutcome.ToolCalls -> return ChatResult.Failure(
                             "Tool loop did not produce a final answer after retry.",
                         )
                     }
-                } else if (primary.kind == NvidiaChatOutcome.Failure.Kind.MODEL_UNAVAILABLE) {
+                } else if (tryFallback) {
+                    log.logBrainWarn("Primary model failed with network error, trying fallback model")
                     // Try fallback below
                 } else {
                     return ChatResult.Failure(primary.reason)
@@ -106,9 +116,12 @@ class BliziBrain(
         }
 
         // ---- Fallback model -----------------------------------------------------------------
+        // Fallback model (poolside/laguna-xs-2.1) has NO tool support. Pass empty toolSpecs
+        // so it can return a normal text reply instead of failing on unsupported tools fields.
+        log.logBrainWarn("Primary model failed, trying fallback model: $fallbackModel (no tools)")
 
         return when (val fallback = runModelWithTools(
-            key, systemPrompt, turns, toolSpecs, fallbackModel, maxToolRounds,
+            key, systemPrompt, turns, emptyList(), fallbackModel, maxToolRounds,
             toolSettings, onApprove, onToolExecution, log,
         )) {
             is NvidiaChatOutcome.Success -> ChatResult.Reply(
@@ -116,7 +129,10 @@ class BliziBrain(
                 model = fallbackModel,
                 usedFallback = true,
             )
-            is NvidiaChatOutcome.Failure -> ChatResult.Failure(fallback.reason)
+            is NvidiaChatOutcome.Failure -> {
+                log.logBrainError("Fallback model $fallbackModel failed: ${fallback.reason}")
+                ChatResult.Failure(fallback.reason)
+            }
             is NvidiaChatOutcome.ToolCalls -> ChatResult.Failure(
                 "Tool loop did not produce a final answer on the fallback model.",
             )
@@ -269,6 +285,7 @@ class BliziBrain(
 }
 
 private const val TOOL_LOG_TAG = "Tools"
+private const val BRAIN_LOG_TAG = "Brain"
 
 private suspend fun BliziLog?.logToolInfo(message: String) {
     val logger = this ?: return
@@ -278,4 +295,19 @@ private suspend fun BliziLog?.logToolInfo(message: String) {
 private suspend fun BliziLog?.logToolWarn(message: String) {
     val logger = this ?: return
     runCatching { logger.warn(TOOL_LOG_TAG, message) }
+}
+
+private suspend fun BliziLog?.logBrainInfo(message: String) {
+    val logger = this ?: return
+    runCatching { logger.info(BRAIN_LOG_TAG, message) }
+}
+
+private suspend fun BliziLog?.logBrainWarn(message: String) {
+    val logger = this ?: return
+    runCatching { logger.warn(BRAIN_LOG_TAG, message) }
+}
+
+private suspend fun BliziLog?.logBrainError(message: String) {
+    val logger = this ?: return
+    runCatching { logger.error(BRAIN_LOG_TAG, message) }
 }

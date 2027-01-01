@@ -36,7 +36,11 @@ internal sealed interface NvidiaChatOutcome {
     /** The model requested one or more tool calls instead of (or in addition to) text. */
     data class ToolCalls(val calls: List<ToolCall>) : NvidiaChatOutcome
 
-    data class Failure(val reason: String, val kind: Kind) : NvidiaChatOutcome {
+    data class Failure(
+        val reason: String,
+        val kind: Kind,
+        val httpCode: Int = 0, // exact HTTP status code when applicable (e.g., 503 for service unavailable)
+    ) : NvidiaChatOutcome {
         enum class Kind {
             EMPTY_REPLY,
             UNREADABLE_REPLY,

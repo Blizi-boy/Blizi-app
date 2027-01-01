@@ -264,6 +264,7 @@ class HomeChatViewModel(
                             }
                         }
                     },
+                    log = log,
                 )
             }
             // A new conversation may have been started while the call was in flight.

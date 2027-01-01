@@ -131,6 +131,22 @@ class BliziBrainTest {
     }
 
     @Test
+    fun `network error on primary model falls back to secondary`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(chat("test/fallback", "Network recovered."))
+
+        val result = brain().ask()
+
+        val reply = result as ChatResult.Reply
+        assertEquals("Network recovered.", reply.text)
+        assertEquals("test/fallback", reply.model)
+        assertTrue(reply.usedFallback)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/primary\""))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"model\":\"test/fallback\""))
+    }
+
+    @Test
     fun `unreadable primary reply is retried then falls back`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[]}"""))

@@ -345,7 +345,7 @@ fun BliziInterfaceScreen(
                         text = if (isPreview) {
                             "STATE PREVIEW · PHASE ${BliziInfo.PHASE}"
                         } else {
-                            "VOICE + TEXT · PHASE ${BliziInfo.PHASE} · NO PHONE ACTIONS"
+                            "VOICE + TEXT · PHASE ${BliziInfo.PHASE} · PHONE CONTROL"
                         },
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
@@ -1078,7 +1078,7 @@ private fun ComposerBar(
         }
         Spacer(Modifier.height(7.dp))
         Text(
-            text = "PHASE ${BliziInfo.PHASE} · VOICE + TEXT · NO PHONE ACTIONS YET",
+            text = "PHASE ${BliziInfo.PHASE} · VOICE + TEXT · PHONE CONTROL",
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
             fontFamily = FontFamily.Monospace,

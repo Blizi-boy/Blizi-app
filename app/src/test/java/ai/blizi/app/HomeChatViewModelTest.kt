@@ -187,6 +187,13 @@ class HomeChatViewModelTest {
         assertEquals(2, nvidiaServer.requestCount)
         assertTrue(nvidiaServer.takeRequest().body.readUtf8().contains("\"name\":\"phone_action\""))
         assertTrue(nvidiaServer.takeRequest().body.readUtf8().contains("\"tool_call_id\":\"call-1\""))
+
+        // Tool steps reach the view model's logger without leaking arguments, output or the key.
+        assertTrue(log.lines.any { it == "[I/Tools] Tool start: phone_action (args=2 chars)" })
+        assertTrue(log.lines.any { it.startsWith("[I/Tools] Tool success: phone_action (result=") })
+        val allLogs = log.lines.joinToString("\n")
+        assertFalse(allLogs.contains("Action completed."))
+        assertFalse(allLogs.contains(nvidiaKey))
     }
 
     @Test

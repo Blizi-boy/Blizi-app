@@ -525,7 +525,8 @@ private fun OrbWithGestures(
         )
 
         // Animated face overlay: blinking eyes, gaze tracking and voice-driven mouth morphing.
-        // Centered inside the orb, above the dimmed core photo and below the HUD effects layer.
+        // Placed BEFORE foreground effects so scan lines and overlays don't cut across the eyes.
+        // Centered inside the orb, above the dimmed core photo.
         BliziOrbFace(
             voiceFeatures = voiceFeatures,
             mood = mode,

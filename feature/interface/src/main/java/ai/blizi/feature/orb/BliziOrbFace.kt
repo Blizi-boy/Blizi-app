@@ -453,44 +453,12 @@ private fun DrawScope.drawOrbFace(
         center = center,
     )
 
-    // 3. Subtle aperture ring: r = 41.5u, stroke 0.9u.
-    val ringR = 41.5f * u
-    val ringStroke = Stroke(width = 0.9f * u)
-    if (mood == BliziMode.THINKING) {
-        // Dashed 8u / 6u around the circumference.
-        val circumference = 2f * PI.toFloat() * ringR
-        val dashLen = 8f * u
-        val period = dashLen + 6f * u
-        val count = floor(circumference / period).toInt().coerceAtLeast(1)
-        val stepDeg = 360f / count
-        val sweepDeg = (dashLen / period) * stepDeg
-        val ringTopLeft = Offset(cx - ringR, cy - ringR)
-        val ringSize = Size(ringR * 2f, ringR * 2f)
-        val dashColor = accent.copy(alpha = 0.45f)
-        for (i in 0 until count) {
-            drawArc(
-                color = dashColor,
-                startAngle = i * stepDeg - 90f,
-                sweepAngle = sweepDeg,
-                useCenter = false,
-                topLeft = ringTopLeft,
-                size = ringSize,
-                style = ringStroke,
-            )
-        }
-    } else {
-        val ringAlpha = if (mood == BliziMode.EXECUTING) 0.45f else 0.18f
-        drawCircle(
-            color = accent.copy(alpha = ringAlpha),
-            radius = ringR,
-            center = center,
-            style = ringStroke,
-        )
-    }
+    // 3. Subtle aperture ring: removed (was putting a bright line beside the eyes inside the orb's existing dial/arcs).
+    // Only keep a very faint hint in EXECUTING mode if desired, but omitted for clean visual.
 
     // 4. Tall glowing capsule eyes.
     val eyeSpread = 17.5f
-    val eyeBaseY = 41f
+    val eyeBaseY = 47f
     val eyeWidthUnits = if (mood == BliziMode.THINKING) 11.5f else 12.2f
     val eyeHeightUnits = when (mood) {
         BliziMode.IDLE -> if (isTyping) 20.5f else 22.5f
@@ -510,13 +478,15 @@ private fun DrawScope.drawOrbFace(
         rightTilt = -1.5f
     }
 
-    val eyeShiftX = gazeX * 1.8f
-    val eyeShiftY = gazeY * 1.5f
-    val foreshorten = 1f - 0.10f * abs(gazeX).coerceAtMost(1f)
-    val eyeW = eyeWidthUnits * foreshorten * u
+    // Gaze scale increased so you can actually see the eyes smoothly look around and track typing.
+    val eyeShiftX = gazeX * 12f
+    val eyeShiftY = gazeY * 10f
+    val leftScale = 1f - (gazeX.coerceAtLeast(0f)) * 0.16f
+    val rightScale = 1f - ((-gazeX).coerceAtLeast(0f)) * 0.16f
+    val eyeW = eyeWidthUnits * u
     val openH = eyeHeightUnits * u * blinkOpen
     // Keep a hairline capsule when fully closed so a blink still reads as a lid.
-    val drawH = openH.coerceAtLeast(0.9f * u)
+    val drawH = openH.coerceAtLeast(1.8f * u)
     val squintEase = smooth01(squint)
     val eyeAlpha = 1f - squintEase
     val chevronAlpha = squintEase
@@ -536,33 +506,39 @@ private fun DrawScope.drawOrbFace(
     if (eyeAlpha > 0.01f) {
         val glowWeight = 0.55f + 0.45f * blinkOpen
 
-        fun drawEye(ec: Offset) {
-            // Soft outer bloom: larger translucent capsules behind the eye.
-            val outerW = eyeW + 8.5f * u
-            val outerH = (drawH + 10f * u) * (0.28f + 0.72f * blinkOpen)
-            drawCapsule(ec, outerW, outerH, accent.copy(alpha = 0.10f * eyeAlpha * glowWeight))
-            val midW = eyeW + 3.6f * u
-            val midH = (drawH + 4.2f * u) * (0.35f + 0.65f * blinkOpen)
-            drawCapsule(ec, midW, midH, accent.copy(alpha = 0.20f * eyeAlpha * glowWeight))
-
-            // Glowing capsule body (rounded ends: corner radius = width / 2).
-            drawCapsuleGradient(ec, eyeW, drawH, accentLight, accent, accentDeep, eyeAlpha)
-
-            // White upper-left specular glint, r = 2.1u * scale.
-            if (blinkOpen > 0.35f) {
-                val glintScale = (0.60f + 0.40f * blinkOpen) * foreshorten
-                val glintR = 2.1f * u * glintScale
-                val glintY = ec.y - min(drawH * 0.24f, 4.8f * u)
+        fun drawEye(ec: Offset, sideScale: Float) {
+            val w = eyeW * sideScale
+            val h = (drawH * sideScale).coerceAtLeast(1.8f * u)
+            // Soft smooth radial glow behind eye (fades to transparent — zero ghost lines)
+            val glowR = maxOf(w, h) * 1.05f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.28f * eyeAlpha * glowWeight),
+                        accent.copy(alpha = 0.08f * eyeAlpha * glowWeight),
+                        Color.Transparent,
+                    ),
+                    center = ec,
+                    radius = glowR,
+                ),
+                radius = glowR,
+                center = ec,
+            )
+            // Crisp glowing capsule eye
+            drawCapsuleGradient(ec, w, h, accentLight, accent, accentDeep, eyeAlpha)
+            // Crisp white upper-left specular glint (matches web orb vibe)
+            if (blinkOpen > 0.35f && h > 8f * u) {
+                val glintR = 2.1f * u * sideScale
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.88f * eyeAlpha),
+                    color = Color.White.copy(alpha = 0.85f * eyeAlpha),
                     radius = glintR,
-                    center = Offset(ec.x - eyeW * 0.17f, glintY),
+                    center = Offset(ec.x - 1.6f * u * sideScale, ec.y - h * 0.24f),
                 )
             }
         }
 
-        drawEye(leftEye)
-        drawEye(rightEye)
+        drawEye(leftEye, leftScale)
+        drawEye(rightEye, rightScale)
     }
 
     if (chevronAlpha > 0.01f) {

@@ -62,7 +62,8 @@ class NvidiaApi(
         val key = apiKey.trim()
         if (key.isEmpty()) return ConnectionResult.Failure("Enter an NVIDIA API key first.")
 
-        val payload = buildJsonObject {
+        // Try with thinking disabled first (for Kimi), then fall back to no chat_template_kwargs on 400/422.
+        val payloadWithThinkingOff = buildJsonObject {
             put("model", testModel)
             put(
                 "messages",
@@ -81,11 +82,30 @@ class NvidiaApi(
             put("stream", false)
         }.toString()
 
-        val request = request(key, payload)
-        return try {
-            client.newCall(request).await().use { response -> interpret(response.code) }
+        val payloadNoThinking = buildJsonObject {
+            put("model", testModel)
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", "Reply with: OK")
+                        },
+                    )
+                },
+            )
+            put("max_tokens", 4)
+            put("temperature", 0)
+            put("stream", false)
+        }.toString()
+
+        // Try with chat_template_kwargs first
+        var request = request(key, payloadWithThinkingOff)
+        var response = try {
+            client.newCall(request).await()
         } catch (e: IOException) {
-            ConnectionResult.Failure(
+            return ConnectionResult.Failure(
                 if (e is SocketTimeoutException) {
                     "NVIDIA took too long to respond (timeout). Check the connection and try again."
                 } else {
@@ -93,6 +113,28 @@ class NvidiaApi(
                 },
             )
         }
+        var code = response.code
+        response.close()
+
+        // If rejected due to chat_template_kwargs, retry without it
+        if (code == 400 || code == 422) {
+            request = request(key, payloadNoThinking)
+            response = try {
+                client.newCall(request).await()
+            } catch (e: IOException) {
+                return ConnectionResult.Failure(
+                    if (e is SocketTimeoutException) {
+                        "NVIDIA took too long to respond (timeout). Check the connection and try again."
+                    } else {
+                        "Could not reach NVIDIA (${e.javaClass.simpleName}). Check the connection and try again."
+                    },
+                )
+            }
+            code = response.code
+            response.close()
+        }
+
+        return interpret(code)
     }
 
     /**
@@ -144,7 +186,7 @@ class NvidiaApi(
             client.newCall(request(key, payload)).await().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (response.code !in 200..299) {
-                    httpFailure(response.code, model)
+                    httpFailure(response.code, model, body)
                 } else {
                     parseChatBody(body)
                 }
@@ -175,7 +217,9 @@ class NvidiaApi(
                 NvidiaChatOutcome.Failure.Kind.AUTH,
             )
         }
-        val payload = buildJsonObject {
+
+        // Build payload with thinking off, and a fallback without chat_template_kwargs
+        val payloadWithThinkingOff = buildJsonObject {
             put("model", model)
             put(
                 "messages",
@@ -231,17 +275,88 @@ class NvidiaApi(
             put("stream", false)
         }.toString()
 
-        return try {
-            client.newCall(request(key, payload)).await().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.code !in 200..299) {
-                    httpFailure(response.code, model)
-                } else {
-                    parseChatWithToolsBody(body)
-                }
+        val payloadNoThinking = buildJsonObject {
+            put("model", model)
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        },
+                    )
+                    turns.forEach { turn ->
+                        add(
+                            buildJsonObject {
+                                put("role", turn.role.wire)
+                                put("content", turn.content)
+                                if (turn.toolCalls.isNotEmpty()) {
+                                    put(
+                                        "tool_calls",
+                                        buildJsonArray {
+                                            turn.toolCalls.forEach { call ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("id", call.id)
+                                                        put("type", "function")
+                                                        put(
+                                                            "function",
+                                                            buildJsonObject {
+                                                                put("name", call.name)
+                                                                put("arguments", call.arguments)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                                if (turn.toolCallId != null && turn.role == ChatRole.TOOL) {
+                                    put("tool_call_id", turn.toolCallId)
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+            put("max_tokens", maxTokens)
+            put("temperature", DEFAULT_CHAT_TEMPERATURE)
+            if (tools.isNotEmpty()) {
+                put("tool_choice", "auto")
+                put("tools", buildJsonArray { tools.forEach { spec -> add(toolSpecEntry(spec)) } })
             }
+            put("stream", false)
+        }.toString()
+
+        // Try with thinking off first, then retry without chat_template_kwargs on 400/422
+        var request = request(key, payloadWithThinkingOff)
+        var response = try {
+            client.newCall(request).await()
         } catch (e: IOException) {
-            NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
+            return NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
+        }
+        var code = response.code
+        var body = response.body?.string().orEmpty()
+        response.close()
+
+        if (code == 400 || code == 422) {
+            request = request(key, payloadNoThinking)
+            response = try {
+                client.newCall(request).await()
+            } catch (e: IOException) {
+                return NvidiaChatOutcome.Failure(chatNetworkMessage(e), NvidiaChatOutcome.Failure.Kind.NETWORK)
+            }
+            code = response.code
+            body = response.body?.string().orEmpty()
+            response.close()
+        }
+
+        if (code !in 200..299) {
+            return httpFailure(code, model, body)
+        } else {
+            return parseChatWithToolsBody(body)
         }
     }
 
@@ -349,27 +464,38 @@ class NvidiaApi(
         else -> ConnectionResult.Failure("Unexpected response from NVIDIA (HTTP $code).")
     }
 
-    private fun httpFailure(code: Int, model: String): NvidiaChatOutcome.Failure = when (code) {
-        401, 403 -> NvidiaChatOutcome.Failure(
-            "NVIDIA rejected the API key (HTTP $code). Check it in Settings.",
-            NvidiaChatOutcome.Failure.Kind.AUTH,
-        )
-        404, 410 -> NvidiaChatOutcome.Failure(
-            "The NVIDIA model $model is not available (HTTP $code).",
-            NvidiaChatOutcome.Failure.Kind.MODEL_UNAVAILABLE,
-        )
-        429 -> NvidiaChatOutcome.Failure(
-            "NVIDIA's rate limit is busy (HTTP 429). Try again in a moment.",
-            NvidiaChatOutcome.Failure.Kind.RATE_LIMITED,
-        )
-        in 500..599 -> NvidiaChatOutcome.Failure(
-            "NVIDIA had a service problem (HTTP $code). Try again shortly.",
-            NvidiaChatOutcome.Failure.Kind.SERVICE,
-        )
-        else -> NvidiaChatOutcome.Failure(
-            "NVIDIA returned an unexpected response (HTTP $code).",
-            NvidiaChatOutcome.Failure.Kind.OTHER,
-        )
+    private fun httpFailure(code: Int, model: String, body: String = ""): NvidiaChatOutcome.Failure {
+        val safeBody = body.take(200)
+        return when (code) {
+            401, 403 -> NvidiaChatOutcome.Failure(
+                "NVIDIA rejected the API key (HTTP $code). Check it in Settings.",
+                NvidiaChatOutcome.Failure.Kind.AUTH,
+                httpCode = code,
+            )
+            404, 410 -> NvidiaChatOutcome.Failure(
+                "The NVIDIA model $model is not available (HTTP $code)." +
+                    if (safeBody.isNotEmpty()) " Detail: $safeBody" else "",
+                NvidiaChatOutcome.Failure.Kind.MODEL_UNAVAILABLE,
+                httpCode = code,
+            )
+            429 -> NvidiaChatOutcome.Failure(
+                "NVIDIA's rate limit is busy (HTTP 429). Try again in a moment.",
+                NvidiaChatOutcome.Failure.Kind.RATE_LIMITED,
+                httpCode = code,
+            )
+            in 500..599 -> NvidiaChatOutcome.Failure(
+                "NVIDIA had a service problem (HTTP $code). Try again shortly." +
+                    if (safeBody.isNotEmpty()) " Detail: $safeBody" else "",
+                NvidiaChatOutcome.Failure.Kind.SERVICE,
+                httpCode = code,
+            )
+            else -> NvidiaChatOutcome.Failure(
+                "NVIDIA returned an unexpected response (HTTP $code)." +
+                    if (safeBody.isNotEmpty()) " Detail: $safeBody" else "",
+                NvidiaChatOutcome.Failure.Kind.OTHER,
+                httpCode = code,
+            )
+        }
     }
 
     private fun parseChatBody(body: String): NvidiaChatOutcome {
@@ -414,12 +540,10 @@ class NvidiaApi(
         const val DEFAULT_TEST_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
         /**
-         * Chat/tool model. Must support `tools`/`tool_calls`: the previous text models
-         * (nemotron-3.5-lightning and laguna-xs-2.1) have no tool support in their API schema,
-         * so phone tasks could never produce a tool call. Kimi is the only live-listed model
-         * other than qwen4 (which returns 404 on the user's key) advertising `supports_tools`.
+         * Chat model used by the working web app (server.ts). Supports standard parameters,
+         * no tool_calls needed here because we pass tools only when registry is non-empty.
          */
-        const val DEFAULT_CHAT_MODEL = "moonshotai/kimi-k3.1-pro"
+        const val DEFAULT_CHAT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
         /** Secondary live model tried when the primary reply is empty, unreadable or unavailable. */
         const val DEFAULT_FALLBACK_MODEL = "poolside/laguna-xs-2.1"
