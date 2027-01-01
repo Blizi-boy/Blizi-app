@@ -145,17 +145,43 @@ class PhoneExecutor(
     private suspend fun openApp(host: PhoneHost, name: String, say: String?): ActionResult {
         val apps = InstalledApps.list(context.packageManager)
         val app = InstalledApps.best(apps, name)
-            ?: return ActionResult.Failed("No app matches '$name'")
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .setComponent(app.component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: return ActionResult.Failed(missingAppNote(apps, name))
+        val intent = launchIntent(app)
+            ?: return ActionResult.Failed(
+                "Could not open ${app.label} (${app.packageName}): its launcher activity is unavailable (it may be disabled or uninstalled)",
+            )
+        val match = matchNote(apps, name, app)
         try {
             host.start(intent)
         } catch (e: Exception) {
-            return ActionResult.Failed("Could not open ${app.label}")
+            val reason = e.message?.trim()?.take(200)?.takeIf { it.isNotEmpty() } ?: e.javaClass.simpleName
+            return ActionResult.Failed("Could not open ${app.label}: $reason")
         }
         delay(2000)
-        return ActionResult.Done("Opened ${app.label}")
+        return ActionResult.Done("Opened ${app.label}$match")
+    }
+
+    private fun launchIntent(app: LaunchableApp): Intent? {
+        val packageManager = context.packageManager
+        val explicit = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(app.component)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (packageManager.resolveActivity(explicit, 0) != null) return explicit
+        val fallback = packageManager.getLaunchIntentForPackage(app.packageName) ?: return null
+        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return fallback.takeIf { packageManager.resolveActivity(it, 0) != null }
+    }
+
+    private fun missingAppNote(apps: List<LaunchableApp>, name: String): String {
+        if (apps.isEmpty()) return "No installed app matches \"$name\". No launchable apps were found on this phone."
+        return "No installed app matches \"$name\". Installed apps: ${InstalledApps.names(apps)}"
+    }
+
+    private fun matchNote(apps: List<LaunchableApp>, name: String, app: LaunchableApp): String {
+        if (InstalledApps.isExact(app, name)) return ""
+        val others = InstalledApps.alternatives(apps, name, app)
+        val also = if (others.isEmpty()) "" else ", other matches: ${others.joinToString { it.label }}"
+        return " (closest match for \"$name\"$also)"
     }
 
     private suspend fun pause(millis: Long, say: String?): ActionResult {

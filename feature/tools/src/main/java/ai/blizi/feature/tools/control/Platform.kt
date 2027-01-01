@@ -19,37 +19,97 @@ data class LaunchableApp(
 
 /** Lists and matches installed apps for open_app. */
 object InstalledApps {
+    private const val MAX_NAMES = 80
+    private const val MAX_ALTERNATIVES = 3
+    private val WHITESPACE = Regex("\\s+")
+
     fun list(packageManager: PackageManager): List<LaunchableApp> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val infos = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        // Flags 0: MATCH_DEFAULT_ONLY would also require CATEGORY_DEFAULT in the launcher filter.
+        val infos = packageManager.queryIntentActivities(intent, 0)
         return infos.mapNotNull { info ->
-            val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = try {
-                packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
-            } catch (e: Exception) {
-                packageName
-            }
-            val component = android.content.ComponentName(packageName, info.activityInfo.name)
-            LaunchableApp(packageName, label, component, info.activityInfo.launchMode)
-        }.sortedBy { it.label.lowercase() }
+            val activity = info.activityInfo ?: return@mapNotNull null
+            val packageName = activity.packageName ?: return@mapNotNull null
+            val label = runCatching { info.loadLabel(packageManager).toString().trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: packageName
+            val component = android.content.ComponentName(packageName, activity.name)
+            LaunchableApp(packageName, label, component, activity.launchMode)
+        }.distinctBy { it.component }
+            .sortedWith(
+                compareBy<LaunchableApp> { normalize(it.label) }
+                    .thenBy { it.packageName }
+                    .thenBy { it.component.className },
+            )
     }
 
     fun best(apps: List<LaunchableApp>, name: String): LaunchableApp? {
-        val exact = apps.firstOrNull { it.label.equals(name, ignoreCase = true) ||
-            it.packageName.equals(name, ignoreCase = true) }
-        if (exact != null) return exact
-        val contains = apps.firstOrNull { it.label.contains(name, ignoreCase = true) ||
-            it.packageName.contains(name, ignoreCase = true) }
-        return contains
+        val wanted = normalize(name)
+        if (wanted.isEmpty()) return null
+        val tight = compact(wanted)
+        apps.firstOrNull {
+            normalize(it.label) == wanted || it.packageName.equals(wanted, ignoreCase = true)
+        }?.let { return it }
+        apps.firstOrNull { compact(it.label) == tight }?.let { return it }
+        return bestBy(apps.filter { normalize(it.label).startsWith(wanted) })
+            ?: bestBy(apps.filter { compact(it.label).startsWith(tight) })
+            ?: bestBy(apps.filter { normalize(it.label).contains(wanted) })
+            ?: bestBy(apps.filter { compact(it.label).contains(tight) })
+            ?: bestBy(apps.filter { it.packageName.lowercase().contains(tight) })
     }
 
-    fun isExact(app: LaunchableApp, name: String): Boolean =
-        app.label.equals(name, ignoreCase = true) || app.packageName.equals(name, ignoreCase = true)
+    fun isExact(app: LaunchableApp, name: String): Boolean {
+        val wanted = normalize(name)
+        if (wanted.isEmpty()) return false
+        return normalize(app.label) == wanted ||
+            compact(app.label) == compact(wanted) ||
+            app.packageName.equals(wanted, ignoreCase = true)
+    }
 
-    fun alternatives(apps: List<LaunchableApp>, name: String, app: LaunchableApp): List<LaunchableApp> =
-        apps.filter { it != app && (it.label.contains(name, ignoreCase = true) || it.packageName.contains(name, ignoreCase = true)) }
+    fun alternatives(
+        apps: List<LaunchableApp>,
+        name: String,
+        app: LaunchableApp,
+        limit: Int = MAX_ALTERNATIVES,
+    ): List<LaunchableApp> {
+        val wanted = normalize(name)
+        if (wanted.isEmpty()) return emptyList()
+        val tight = compact(wanted)
+        return apps.asSequence()
+            .filter { it.packageName != app.packageName }
+            .filter {
+                val label = normalize(it.label)
+                label.contains(wanted) ||
+                    compact(label).contains(tight) ||
+                    it.packageName.lowercase().contains(tight)
+            }
+            .distinctBy { it.packageName }
+            .sortedWith(
+                compareBy<LaunchableApp> { normalize(it.label).length }
+                    .thenBy { normalize(it.label) }
+                    .thenBy { it.packageName },
+            )
+            .take(limit)
+            .toList()
+    }
 
-    fun names(apps: List<LaunchableApp>): String = apps.joinToString(", ") { it.label }
+    fun names(apps: List<LaunchableApp>, limit: Int = MAX_NAMES): String {
+        val labels = apps.map { it.label }.distinct().sortedBy { normalize(it) }
+        val shown = labels.take(limit).joinToString(", ")
+        return if (labels.size > limit) "$shown, +${labels.size - limit} more" else shown
+    }
+
+    private fun bestBy(matches: List<LaunchableApp>): LaunchableApp? =
+        matches.minWithOrNull(
+            compareBy<LaunchableApp> { normalize(it.label).length }
+                .thenBy { normalize(it.label) }
+                .thenBy { it.packageName },
+        )
+
+    private fun normalize(value: String): String = value.trim().replace(WHITESPACE, " ").lowercase()
+
+    private fun compact(value: String): String = value.filterNot { it.isWhitespace() }.lowercase()
 }
 
 /** Parses links / deep links / settings URLs for open_link. */
@@ -105,9 +165,12 @@ object AppCopies {
     }
 
     fun activityFor(packageManager: PackageManager, intent: Intent): android.content.ComponentName? {
-        return packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.let {
-            android.content.ComponentName(it.packageName, it.name)
-        }
+        intent.component?.let { return it }
+        return runCatching {
+            packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.let {
+                android.content.ComponentName(it.packageName, it.name)
+            }
+        }.getOrNull()
     }
 }
 

@@ -10,6 +10,9 @@
       - SpeechRecognizer.isRecognitionAvailable / createSpeechRecognizer need to see the
         system recognition service (android.speech.RecognitionService).
       - Android's TextToSpeech engine binds through android.intent.action.TTS_SERVICE.
+      - Launcher activities are needed by open_app (InstalledApps.list) to list and match
+        installed apps such as Instagram or WhatsApp.
+      - Link handlers are needed by AppCopies.activityFor to resolve browsers/dialer.
     -->
     <queries>
         <intent>
@@ -17,6 +20,24 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
         </intent>
     </queries>
 
