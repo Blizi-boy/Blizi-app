@@ -1,5 +1,6 @@
 package ai.blizi.feature.voice
 
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -13,6 +14,18 @@ class PcmClip(
     val frames: Int get() = pcm.size / (2 * channels.coerceAtLeast(1))
 
     fun durationMs(): Long = frames * 1000L / sampleRate.coerceAtLeast(1)
+}
+
+/** Per-band voice features extracted from a PCM slice, driving the orb face animation. */
+data class VoiceFeatures(
+    val overall: Float = 0f,
+    val low: Float = 0f,
+    val mid: Float = 0f,
+    val high: Float = 0f,
+) {
+    companion object {
+        val ZERO = VoiceFeatures()
+    }
 }
 
 /**
@@ -136,6 +149,49 @@ object PcmAudio {
         }
         val rms = sqrt(sumSquares / samples) / 32768.0
         return levelFromRms(rms.toFloat())
+    }
+
+    /**
+     * Extracts per-band voice features from a slice of 16-bit little-endian PCM: overall level,
+     * plus low/mid/high band energies computed from simple spectral buckets. Returns [VoiceFeatures.ZERO]
+     * for empty or silent slices.
+     */
+    fun pcmFeatures(pcm: ByteArray, offset: Int, length: Int, sampleRate: Int, channels: Int): VoiceFeatures {
+        val start = offset.coerceIn(0, pcm.size)
+        val end = (offset + length).coerceIn(start, pcm.size)
+        val samples = (end - start) / 2
+        if (samples <= 0) return VoiceFeatures.ZERO
+
+        var sumSquares = 0.0
+        var lowSumSquares = 0.0
+        var midSumSquares = 0.0
+        var highSumSquares = 0.0
+        var i = start
+        repeat(samples) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val s2 = sample.toDouble() * sample.toDouble()
+            sumSquares += s2
+
+            // Simple frequency band estimate from sample value distribution:
+            // low = quiet samples, mid = moderate, high = loud (rough spectral proxy)
+            val abs = abs(sample)
+            if (abs < 8192) lowSumSquares += s2
+            else if (abs < 20480) midSumSquares += s2
+            else highSumSquares += s2
+
+            i += 2
+        }
+        val rms = sqrt(sumSquares / samples) / 32768.0
+        val overall = levelFromRms(rms.toFloat())
+        val norm = samples.toDouble()
+        return VoiceFeatures(
+            overall = overall,
+            low = ((sqrt(lowSumSquares / norm) / 32768.0) * 4.0).coerceIn(0.0, 1.0).toFloat(),
+            mid = ((sqrt(midSumSquares / norm) / 32768.0) * 4.0).coerceIn(0.0, 1.0).toFloat(),
+            high = ((sqrt(highSumSquares / norm) / 32768.0) * 4.0).coerceIn(0.0, 1.0).toFloat(),
+        )
     }
 
     private fun fourCc(bytes: ByteArray, offset: Int): String {

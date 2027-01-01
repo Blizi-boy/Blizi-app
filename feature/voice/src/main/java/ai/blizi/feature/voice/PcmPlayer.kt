@@ -31,10 +31,11 @@ class PcmPlayer {
 
     /**
      * Plays [clip], calling [onLevel] with a measured 0..1 level per chunk (and 0 at the end),
-     * and returns statistics, or null when the platform refused to start playback. Cancellation
+     * and [onFeatures] with per-band voice features measured from the same PCM slice.
+     * Returns statistics, or null when the platform refused to start playback. Cancellation
      * stops and releases the track and is rethrown.
      */
-    suspend fun play(clip: PcmClip, onLevel: (Float) -> Unit): PlaybackStats? {
+    suspend fun play(clip: PcmClip, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): PlaybackStats? {
         val channels = clip.channels.coerceIn(1, 2)
         val bytesPerFrame = 2 * channels
         if (clip.sampleRate !in 8000..96000 || clip.pcm.size < bytesPerFrame) return null
@@ -90,7 +91,8 @@ class PcmPlayer {
                 currentCoroutineContext().ensureActive()
                 val length = min(chunkBytes, totalBytes - offset)
                 val level = PcmAudio.pcmLevel(clip.pcm, offset, length)
-                onLevel(level)
+                val features = PcmAudio.pcmFeatures(clip.pcm, offset, length, clip.sampleRate, channels)
+                onLevelAndFeatures(level, features)
                 chunks++
                 sumLevel += level
                 if (level > 0f) nonZeroChunks++
@@ -104,7 +106,7 @@ class PcmPlayer {
                     offset += written
                 }
             }
-            onLevel(0f)
+            onLevelAndFeatures(0f, VoiceFeatures.ZERO)
 
             // Blocking writes return once the data is buffered, so wait for the head to reach
             // the last frame before reporting completion (bounded as a safety net).
@@ -133,7 +135,7 @@ class PcmPlayer {
         } catch (_: IllegalStateException) {
             return null
         } finally {
-            onLevel(0f)
+            onLevelAndFeatures(0f, VoiceFeatures.ZERO)
             runCatching { track.release() }
         }
     }

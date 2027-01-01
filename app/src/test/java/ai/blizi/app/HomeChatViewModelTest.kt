@@ -15,6 +15,7 @@ import ai.blizi.feature.voice.PcmClip
 import ai.blizi.feature.voice.PlaybackStats
 import ai.blizi.feature.voice.SpeechInput
 import ai.blizi.feature.voice.SpeechInputEvent
+import ai.blizi.feature.voice.VoiceFeatures
 import ai.blizi.feature.voice.VoiceSpeaker
 import ai.blizi.feature.tools.Tool
 import ai.blizi.feature.tools.ToolOutcome
@@ -607,28 +608,28 @@ class HomeChatViewModelTest {
         @Volatile
         var heldJobCancelled = false
 
-        override suspend fun playClip(clip: PcmClip, onLevel: (Float) -> Unit): PlaybackStats? {
+        override suspend fun playClip(clip: PcmClip, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): PlaybackStats? {
             playedClips += clip
             if (holdClip) {
-                onLevel(heldLevel)
+                onLevelAndFeatures(heldLevel, VoiceFeatures.ZERO)
                 val gate = CompletableDeferred<Unit>()
                 try {
                     gate.await()
                 } finally {
                     heldJobCancelled = true
-                    onLevel(0f)
+                    onLevelAndFeatures(0f, VoiceFeatures.ZERO)
                 }
                 return clipStats
             }
             clipLevels.forEach { level ->
                 clipReportedLevels += level
-                onLevel(level)
+                onLevelAndFeatures(level, VoiceFeatures.ZERO)
             }
-            onLevel(0f)
+            onLevelAndFeatures(0f, VoiceFeatures.ZERO)
             return clipStats
         }
 
-        override suspend fun speakAndroid(text: String, onLevel: (Float) -> Unit): AndroidSpeakOutcome {
+        override suspend fun speakAndroid(text: String, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): AndroidSpeakOutcome {
             spokenAndroid += text
             return androidOutcome
         }

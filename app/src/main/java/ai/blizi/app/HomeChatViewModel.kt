@@ -21,6 +21,7 @@ import ai.blizi.feature.voice.PcmClip
 import ai.blizi.feature.voice.PlaybackStats
 import ai.blizi.feature.voice.SpeechInput
 import ai.blizi.feature.voice.SpeechInputEvent
+import ai.blizi.feature.voice.VoiceFeatures
 import ai.blizi.feature.voice.VoiceSpeaker
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ class HomeChatViewModel(
     private val speechInput: SpeechInput,
     private val fishSpeech: FishSpeechClient,
     private val speaker: VoiceSpeaker,
+    private val voiceFeatures: () -> VoiceFeatures = { VoiceFeatures.ZERO },
     private val toolRegistry: ToolRegistry? = null,
     private val now: () -> LocalDateTime = { LocalDateTime.now() },
 ) : ViewModel() {
@@ -336,7 +338,9 @@ class HomeChatViewModel(
                         log.info(TAG, "Voice output: Fish Audio returned ${clip.durationMs()} ms of audio")
                         beginSpeaking()
                         val stats = try {
-                            speaker.playClip(clip) { publishLevel(session, it) }
+                            speaker.playClip(clip) { level, features ->
+                                publishLevel(session, level, features)
+                            }
                         } finally {
                             endSpeaking(session)
                         }
@@ -376,7 +380,9 @@ class HomeChatViewModel(
             )
             beginSpeaking()
             val outcome = try {
-                speaker.speakAndroid(text) { publishLevel(session, it) }
+                speaker.speakAndroid(text) { level, features ->
+                    publishLevel(session, level, features)
+                }
             } finally {
                 endSpeaking(session)
             }
@@ -402,9 +408,10 @@ class HomeChatViewModel(
         uiState = uiState.copy(isSpeaking = true)
     }
 
-    private fun publishLevel(session: Int, level: Float) {
+    private fun publishLevel(session: Int, level: Float, features: VoiceFeatures) {
         if (session != speechSession) return
         rawLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+        uiState = uiState.copy(voiceFeatures = { features })
     }
 
     private fun endSpeaking(session: Int) {

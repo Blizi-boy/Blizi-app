@@ -100,6 +100,7 @@ fun OrbHero(
     audioLevel: () -> Float,
     setup: InterfaceSetup,
     onOrbTap: () -> Unit,
+    voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures = { ai.blizi.feature.voice.VoiceFeatures.ZERO },
     modifier: Modifier = Modifier,
 ) {
     val visuals = remember(mode) { modeVisuals(mode) }
@@ -259,6 +260,7 @@ fun OrbHero(
                         parallax = parallax,
                         visuals = visuals,
                         onTap = onOrbTap,
+                        voiceFeatures = voiceFeatures,
                     )
                 }
 
@@ -328,6 +330,7 @@ private fun OrbWithGestures(
     parallax: MutableState<Offset>,
     visuals: ModeVisuals,
     onTap: () -> Unit,
+    voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures = { ai.blizi.feature.voice.VoiceFeatures.ZERO },
 ) {
     val dialPainter = painterResource(R.drawable.blizi_orb_dial)
     val arcsPainter = painterResource(R.drawable.blizi_orb_arcs)
@@ -518,6 +521,14 @@ private fun OrbWithGestures(
                 minDim = size.minDimension,
             )
         }
+
+        // Animated face overlay: blinking eyes, gaze tracking and voice-driven mouth morphing.
+        BliziOrbFace(
+            voiceFeatures = voiceFeatures,
+            mood = mode,
+            size = orbSize,
+            onClick = onTap,
+        )
     }
 }
 

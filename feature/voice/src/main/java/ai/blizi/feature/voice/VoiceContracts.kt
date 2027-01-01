@@ -50,10 +50,10 @@ sealed interface AndroidSpeakOutcome {
  */
 interface VoiceSpeaker {
     /** Plays a raw PCM clip, reporting each chunk's measured 0..1 level; null if playback failed. */
-    suspend fun playClip(clip: PcmClip, onLevel: (Float) -> Unit): PlaybackStats?
+    suspend fun playClip(clip: PcmClip, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): PlaybackStats?
 
     /** Speaks [text] with Android's built-in TTS engine, reporting real levels when PCM is available. */
-    suspend fun speakAndroid(text: String, onLevel: (Float) -> Unit): AndroidSpeakOutcome
+    suspend fun speakAndroid(text: String, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): AndroidSpeakOutcome
 
     /** Stops any current playback quickly (used when the user interrupts speech). */
     fun stop()

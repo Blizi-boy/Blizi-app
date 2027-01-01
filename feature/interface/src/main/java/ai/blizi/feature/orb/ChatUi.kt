@@ -1,5 +1,7 @@
 package ai.blizi.feature.orb
 
+import ai.blizi.feature.voice.VoiceFeatures
+
 /** Who wrote a bubble in the on-screen conversation. */
 enum class ChatSpeaker { USER, BLIZI }
 
@@ -34,4 +36,6 @@ data class ChatUiState(
     val pendingToolName: String? = null,
     /** Description of the pending tool (from its tool spec), or null. */
     val pendingToolDescription: String? = null,
+    /** Per-band voice features measured from the actual PCM being spoken (0..1 each). */
+    val voiceFeatures: () -> VoiceFeatures = { VoiceFeatures.ZERO },
 )

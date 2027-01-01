@@ -106,6 +106,7 @@ fun HomeRoute(
         onOpenSettings = onOpenSettings,
         onOpenLogs = onOpenLogs,
         voiceLevel = chatViewModel::currentAudioLevel,
+        voiceFeatures = { chatViewModel.uiState.voiceFeatures() },
         onMicTap = onMicTap,
         // Answer the pending tool-approval dialog and complete the suspended onToolApproval call.
         onToolDecision = { allowed, forSession ->

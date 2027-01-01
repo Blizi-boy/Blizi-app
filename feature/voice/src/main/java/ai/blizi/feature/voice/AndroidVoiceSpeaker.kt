@@ -41,10 +41,10 @@ class AndroidVoiceSpeaker(context: Context) : VoiceSpeaker {
     private var pendingUtteranceId: String? = null
     private var pendingUtterance: CompletableDeferred<String>? = null
 
-    override suspend fun playClip(clip: PcmClip, onLevel: (Float) -> Unit): PlaybackStats? =
-        withContext(Dispatchers.IO) { player.play(clip, onLevel) }
+    override suspend fun playClip(clip: PcmClip, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): PlaybackStats? =
+        withContext(Dispatchers.IO) { player.play(clip, onLevelAndFeatures) }
 
-    override suspend fun speakAndroid(text: String, onLevel: (Float) -> Unit): AndroidSpeakOutcome {
+    override suspend fun speakAndroid(text: String, onLevelAndFeatures: (Float, VoiceFeatures) -> Unit): AndroidSpeakOutcome {
         val speech = text.trim()
         if (speech.isEmpty()) return AndroidSpeakOutcome.Failed("There is no text to speak.")
         val engine = ensureTts()
@@ -59,16 +59,16 @@ class AndroidVoiceSpeaker(context: Context) : VoiceSpeaker {
                         runCatching { PcmAudio.wavToClip(wav.file.readBytes()) }.getOrNull()
                     }
                     if (clip != null) {
-                        val stats = withContext(Dispatchers.IO) { player.play(clip, onLevel) }
+                        val stats = withContext(Dispatchers.IO) { player.play(clip, onLevelAndFeatures) }
                         if (stats != null) return AndroidSpeakOutcome.Spoken("android-wav", stats)
                     }
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) { runCatching { wav.file.delete() } }
                 }
                 // The engine produced a file this player cannot read: let it speak directly.
-                speakPlain(engine, speech, onLevel)
+                speakPlain(engine, speech, onLevelAndFeatures)
             }
-            WavSynthesis.Unsupported -> speakPlain(engine, speech, onLevel)
+            WavSynthesis.Unsupported -> speakPlain(engine, speech, onLevelAndFeatures)
             is WavSynthesis.Failed -> AndroidSpeakOutcome.Failed(wav.reason)
         }
     }
@@ -222,7 +222,7 @@ class AndroidVoiceSpeaker(context: Context) : VoiceSpeaker {
     private suspend fun speakPlain(
         engine: TextToSpeech,
         text: String,
-        onLevel: (Float) -> Unit,
+        onLevelAndFeatures: (Float, VoiceFeatures) -> Unit,
     ): AndroidSpeakOutcome {
         val id = nextUtteranceId()
         val deferred = CompletableDeferred<String>()
@@ -235,14 +235,14 @@ class AndroidVoiceSpeaker(context: Context) : VoiceSpeaker {
             clearPending(id)
             return AndroidSpeakOutcome.Failed("Android TTS could not start speaking.")
         }
-        onLevel(0f)
+        onLevelAndFeatures(0f, VoiceFeatures.ZERO)
         val outcome = try {
             withTimeoutOrNull(plainTimeoutMs(text)) { deferred.await() }
         } finally {
             clearPending(id)
             // A cancelled or timed-out utterance must not keep talking in the background.
             if (!deferred.isCompleted) runCatching { engine.stop() }
-            onLevel(0f)
+            onLevelAndFeatures(0f, VoiceFeatures.ZERO)
         }
         return when {
             outcome == DONE -> AndroidSpeakOutcome.Spoken("android-plain", null)

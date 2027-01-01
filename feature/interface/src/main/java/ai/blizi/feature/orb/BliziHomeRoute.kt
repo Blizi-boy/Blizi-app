@@ -2,6 +2,8 @@
 
 import ai.blizi.core.common.BliziMode
 import ai.blizi.core.common.OrbDynamics
+import ai.blizi.core.common.OrbScan
+import ai.blizi.feature.voice.VoiceFeatures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +48,7 @@ fun BliziHomeRoute(
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     voiceLevel: () -> Float = { 0f },
+    voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures = { ai.blizi.feature.voice.VoiceFeatures.ZERO },
     onMicTap: () -> Unit = {},
     onOrbStateChanged: (BliziMode, Boolean) -> Unit = { _, _ -> },
     /** Invoked by the approval dialog with the user's decision on a pending tool call. */
@@ -182,6 +185,7 @@ fun BliziHomeRoute(
         pendingToolDescription = chat.pendingToolDescription,
         onToolDecision = onToolDecision,
         onOrbTap = orbTap,
+        voiceFeatures = voiceFeatures,
         onSelectMode = selectMode,
         onInputChange = onInputChange,
         onSend = sendMessage,

@@ -102,6 +102,7 @@ fun BliziInterfaceScreen(
     isPreview: Boolean,
     timeState: State<Long>,
     audioLevel: () -> Float,
+    voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures,
     setup: InterfaceSetup,
     addressName: String,
     hourOfDay: Int,
@@ -215,6 +216,7 @@ fun BliziInterfaceScreen(
                 isPreview = isPreview,
                 timeState = timeState,
                 audioLevel = audioLevel,
+                voiceFeatures = voiceFeatures,
                 setup = setup,
                 onOrbTap = onOrbTap,
                 modifier = Modifier
