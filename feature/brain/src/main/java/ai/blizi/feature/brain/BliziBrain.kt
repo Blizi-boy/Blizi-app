@@ -9,6 +9,7 @@ import ai.blizi.feature.tools.ToolOutcome
 import ai.blizi.feature.tools.ToolRegistry
 import ai.blizi.feature.tools.ToolSpec
 import java.time.LocalDateTime
+import kotlin.text.isNotBlank
 
 /**
  * Text brain: builds the personality prompt, trims the conversation history, applies the
@@ -275,7 +276,14 @@ class BliziBrain(
          * Tool-call and tool-result turns are preserved.
          */
         fun prepareConversation(conversation: List<ChatTurn>): List<ChatTurn> {
-            val cleaned = conversation.filter { it.content.isNotBlank() || it.toolCalls.isNotEmpty() }
+            val cleaned = conversation.filter { turn ->
+                val hasContent = when (turn.content) {
+                    is String -> turn.content.isNotBlank()
+                    is List<*> -> turn.content.isNotEmpty()
+                    else -> false
+                }
+                hasContent || turn.toolCalls.isNotEmpty()
+            }
             val window = if (cleaned.size > MAX_HISTORY_TURNS) cleaned.takeLast(MAX_HISTORY_TURNS) else cleaned
             val lastUser = window.indexOfLast { it.role == ChatRole.USER }
             if (lastUser < 0) return emptyList()

@@ -9,14 +9,34 @@ enum class ChatRole(val wire: String) {
     TOOL("tool"),
 }
 
+/** Content part of a message - either text or an image (OpenAI-compatible format). */
+sealed interface ContentPart {
+    data class Text(val text: String) : ContentPart
+    data class ImageUrl(val imageUrl: ImageUrlData) : ContentPart
+    data class ImageUrlData(val url: String, val detail: String = "auto")
+}
+
 data class ChatTurn(
     val role: ChatRole,
-    val content: String,
+    /** Message content: plain text or mixed text + images (OpenAI-compatible format). */
+    val content: Any, // String or List<ContentPart>
     /** Tool calls requested by the assistant (set on ASSISTANT turns only). */
     val toolCalls: List<ToolCall> = emptyList(),
     /** The tool call this result corresponds to (set on TOOL turns only). */
     val toolCallId: String? = null,
-)
+) {
+    /** Convenience factory for text-only turns. */
+    companion object {
+        fun text(role: ChatRole, text: String): ChatTurn = ChatTurn(role, text)
+        fun withImage(role: ChatRole, text: String, imageBase64: String, detail: String = "auto"): ChatTurn {
+            val parts = listOf(
+                ContentPart.Text(text),
+                ContentPart.ImageUrl(ContentPart.ImageUrlData("data:image/jpeg;base64,$imageBase64", detail))
+            )
+            return ChatTurn(role, parts)
+        }
+    }
+}
 
 /** Result of asking the brain for a reply. Messages never contain credentials. */
 sealed interface ChatResult {

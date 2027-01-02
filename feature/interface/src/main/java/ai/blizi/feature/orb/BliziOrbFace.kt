@@ -437,7 +437,8 @@ private fun DrawScope.drawOrbFace(
         center = center,
     )
 
-    // 2. Breathing inner aura: r = (33 + breath * 2.5 + audioBoost * 5) * u.
+    // 2. Breathing inner aura drifting gently with the eyes (matches web BliziFace.tsx).
+    val auraCenter = Offset(cx + gazeX * 12f * 0.4f * u, cy + gazeY * 10f * 0.4f * u)
     val auraR = (33f + breath * 2.5f + boost * 5f) * u
     drawCircle(
         brush = Brush.radialGradient(
@@ -446,11 +447,11 @@ private fun DrawScope.drawOrbFace(
                 accent.copy(alpha = 0.10f),
                 Color.Transparent,
             ),
-            center = center,
+            center = auraCenter,
             radius = auraR,
         ),
         radius = auraR,
-        center = center,
+        center = auraCenter,
     )
 
     // 3. Subtle aperture ring: removed (was putting a bright line beside the eyes inside the orb's existing dial/arcs).
@@ -567,9 +568,9 @@ private fun DrawScope.drawOrbFace(
         drawPath(chevronRight, mainColor, style = mainStyle)
     }
 
-    // 5. Mouth at (50u + gazeX * 0.62u, 72u + gazeY * 0.42u).
-    val mouthX = cx + gazeX * 0.62f * u
-    val mouthY = cy + (22f + gazeY * 0.42f) * u
+    // 5. Mouth follows the scaled eye shift (matches web BliziFace.tsx: shiftX * 0.62, shiftY * 0.42).
+    val mouthX = cx + (gazeX * 12f * 0.62f) * u
+    val mouthY = cy + (22f + gazeY * 10f * 0.42f) * u
     drawOrbMouth(
         u = u,
         mouthX = mouthX,

@@ -1,6 +1,7 @@
 package ai.blizi.feature.brain
 
 import ai.blizi.core.common.log.ConnectionResult
+import ai.blizi.feature.brain.ContentPart
 import ai.blizi.feature.tools.ToolCall
 import ai.blizi.feature.tools.ToolSpec
 import java.io.IOException
@@ -170,7 +171,7 @@ class NvidiaApi(
                         add(
                             buildJsonObject {
                                 put("role", turn.role.wire)
-                                put("content", turn.content)
+                                putContent("content", turn.content)
                             },
                         )
                     }
@@ -234,7 +235,7 @@ class NvidiaApi(
                         add(
                             buildJsonObject {
                                 put("role", turn.role.wire)
-                                put("content", turn.content)
+                                putContent("content", turn.content)
                                 if (turn.toolCalls.isNotEmpty()) {
                                     put(
                                         "tool_calls",
@@ -290,7 +291,7 @@ class NvidiaApi(
                         add(
                             buildJsonObject {
                                 put("role", turn.role.wire)
-                                put("content", turn.content)
+                                putContent("content", turn.content)
                                 if (turn.toolCalls.isNotEmpty()) {
                                     put(
                                         "tool_calls",
@@ -440,6 +441,34 @@ class NvidiaApi(
         .header("Accept", "application/json")
         .post(payload.toRequestBody(JSON_MEDIA_TYPE))
         .build()
+
+    /** Serializes message content which can be a plain String or List<ContentPart> (for vision). */
+    private fun JsonObjectBuilder.putContent(key: String, content: Any) {
+        when (content) {
+            is String -> put(key, content)
+            is List<*> -> {
+                val arr = buildJsonArray {
+                    for (part in content) {
+                        when (part) {
+                            is ContentPart.Text -> add(buildJsonObject {
+                                put("type", "text")
+                                put("text", part.text)
+                            })
+                            is ContentPart.ImageUrl -> add(buildJsonObject {
+                                put("type", "image_url")
+                                put("image_url", buildJsonObject {
+                                    put("url", part.imageUrl.url)
+                                    put("detail", part.imageUrl.detail)
+                                })
+                            })
+                        }
+                    }
+                }
+                put(key, arr)
+            }
+            else -> put(key, content.toString())
+        }
+    }
 
     /**
      * Some reasoning models spend the whole token budget on hidden reasoning and leave

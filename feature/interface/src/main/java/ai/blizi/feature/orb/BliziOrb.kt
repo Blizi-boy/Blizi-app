@@ -524,22 +524,8 @@ private fun OrbWithGestures(
             colorFilter = colorFilter,
         )
 
-        // Animated face overlay: blinking eyes, gaze tracking and voice-driven mouth morphing.
-        // Placed BEFORE foreground effects so scan lines and overlays don't cut across the eyes.
-        // Centered inside the orb, above the dimmed core photo.
-        BliziOrbFace(
-            voiceFeatures = voiceFeatures,
-            mood = mode,
-            size = orbSize * 0.44f,
-            lookAt = lookAt,
-            isTyping = isTyping,
-            isPreview = isPreview,
-            accentOverride = visuals.accent,
-            onClick = performTap,
-        )
-
         // Foreground effects: state tint, scan lines, sweep, audio bars, ripples, error pulse.
-        // Clipped to the orb box so the moving scan band and effects never bleed onto text rows.
+        // Drawn BEFORE BliziOrbFace so scan lines stay behind the eyes and never cut across them.
         Canvas(modifier = Modifier.matchParentSize().clipToBounds()) {
             val t = timeState.value / 1_000_000_000f
             val level = if (mode == BliziMode.SPEAKING) smoothedLevel.floatValue else 0f
@@ -552,6 +538,18 @@ private fun OrbWithGestures(
                 minDim = size.minDimension,
             )
         }
+
+        // Animated face overlay: drawn LAST so it sits cleanly on top of the dimmed core and scan lines.
+        BliziOrbFace(
+            voiceFeatures = voiceFeatures,
+            mood = mode,
+            size = orbSize * 0.44f,
+            lookAt = lookAt,
+            isTyping = isTyping,
+            isPreview = isPreview,
+            accentOverride = visuals.accent,
+            onClick = performTap,
+        )
     }
 }
 
