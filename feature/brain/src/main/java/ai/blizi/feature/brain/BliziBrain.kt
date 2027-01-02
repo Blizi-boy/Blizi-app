@@ -43,7 +43,7 @@ class BliziBrain(
      *   tool's effective permission is ASK.
      * @param log Optional logger for tool start/success/failure outcomes (names, lengths and
      *   status only; never tool arguments, tool output or conversation text).
-     * @param maxToolRounds Maximum tool-call iterations before giving up (default 12).
+     * @param maxToolRounds Maximum tool-call iterations before asking for a summary (default 20).
      */
     suspend fun reply(
         apiKey: String?,
@@ -199,13 +199,10 @@ class BliziBrain(
                     }
                     if (round >= maxToolRounds) {
                         log.logToolWarn(
-                            "Tool loop stopped: ${outcome.calls.size} call(s) need another round but " +
-                                "maxToolRounds=$maxToolRounds was reached",
+                            "Tool loop reached maxToolRounds=$maxToolRounds after ${outcome.calls.size} call(s); asking for summary",
                         )
-                        return NvidiaChatOutcome.Failure(
-                            "Tool results need another model round but the limit was reached.",
-                            NvidiaChatOutcome.Failure.Kind.OTHER,
-                        )
+                        val summaryPrompt = systemPrompt + "\n\nYou reached the step limit. Briefly summarize what you completed and what is left for the user."
+                        return api.chatWithTools(apiKey, summaryPrompt, currentTurns, emptyList(), model)
                     }
 
                     // Call the model again with tool results in the conversation
@@ -270,7 +267,7 @@ class BliziBrain(
 
     companion object {
         /** Default tool-call rounds allowed per reply: enough for multi-step phone tasks. */
-        const val DEFAULT_MAX_TOOL_ROUNDS = 12
+        const val DEFAULT_MAX_TOOL_ROUNDS = 20
 
         /** Maximum number of conversation turns sent to the model (system prompt excluded). */
         const val MAX_HISTORY_TURNS = 20

@@ -76,6 +76,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -261,7 +263,22 @@ fun BliziInterfaceScreen(
         }
     }
 
-    val restingGaze = if (mode == BliziMode.IDLE && !isPreview) tiltGaze else Offset.Zero
+    // Passive full-screen touch gaze: while a finger is down anywhere on the screen the face
+    // looks toward it, then relaxes back after 1.4 s once released. Never consumes events.
+    var touchGaze by remember { mutableStateOf(Offset.Zero) }
+    var touchActive by remember { mutableStateOf(false) }
+    var touchReleaseTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(touchReleaseTick) {
+        if (!touchActive && touchGaze != Offset.Zero) {
+            delay(1_400L)
+            if (!touchActive) touchGaze = Offset.Zero
+        }
+    }
+    val restingGaze = when {
+        touchActive || touchGaze != Offset.Zero -> touchGaze
+        mode == BliziMode.IDLE && !isPreview -> tiltGaze
+        else -> Offset.Zero
+    }
     val lookAt = if (isTyping) typingLookAt else restingGaze
 
     // Keep the newest message in view as the thread grows, the state panel in view while
@@ -303,7 +320,24 @@ fun BliziInterfaceScreen(
                         1.00f to Color(0xFF010508),
                     ),
                 ),
-            ),
+            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val active = event.changes.firstOrNull { it.pressed }
+                        if (active != null && size.width > 0 && size.height > 0) {
+                            val gx = (((active.position.x / size.width) - 0.5f) * 2.1f).coerceIn(-1f, 1f)
+                            val gy = (((active.position.y / size.height) - 0.28f) * 1.9f).coerceIn(-1f, 1f)
+                            touchGaze = Offset(gx, gy)
+                            touchActive = true
+                        } else if (touchActive) {
+                            touchActive = false
+                            touchReleaseTick++
+                        }
+                    }
+                }
+            },
     ) {
         Column(
             modifier = Modifier
@@ -311,6 +345,12 @@ fun BliziInterfaceScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             HomeHeader(
+                mode = mode,
+                voiceFeatures = voiceFeatures,
+                lookAt = lookAt,
+                isTyping = isTyping,
+                isPreview = isPreview,
+                accent = visuals.accent,
                 onOpenSettings = onOpenSettings,
                 onOpenLogs = onOpenLogs,
             )
@@ -528,6 +568,12 @@ private fun ToolApprovalDialog(
 
 @Composable
 private fun HomeHeader(
+    mode: BliziMode,
+    voiceFeatures: () -> ai.blizi.feature.voice.VoiceFeatures,
+    lookAt: Offset,
+    isTyping: Boolean,
+    isPreview: Boolean,
+    accent: Color,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
@@ -538,6 +584,16 @@ private fun HomeHeader(
             .padding(start = 18.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        BliziOrbFace(
+            voiceFeatures = voiceFeatures,
+            mood = mode,
+            size = 28.dp,
+            lookAt = lookAt,
+            isTyping = isTyping,
+            isPreview = isPreview,
+            accentOverride = accent,
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = "BLIZI",
             fontFamily = FontFamily.Monospace,

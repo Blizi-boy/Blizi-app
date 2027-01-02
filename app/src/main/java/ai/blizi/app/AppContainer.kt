@@ -62,6 +62,9 @@ class AppContainer(context: Context) {
     val phoneControl: PhoneControl by lazy {
         PhoneControl(appContext, phoneScope, serviceHolder)
     }
+    /** Floating living-body overlay attached to the phone-control service while tools run. */
+    val floatingOverlay: BliziFloatingOverlay by lazy { BliziFloatingOverlay() }
+
     /** Tool registry: built-in + connected tools, permission-aware execution. */
     val toolRegistry: ToolRegistry by lazy {
         ToolRegistry(
@@ -69,7 +72,7 @@ class AppContainer(context: Context) {
                 PhoneScreenTool(phoneControl, attachmentStore),
                 PhoneScreenshotTool(phoneControl, attachmentStore),
                 PhoneActionTool(phoneControl, attachmentStore),
-            ),
+            ).map { OverlayPhoneTool(it, floatingOverlay) },
         )
     }
 

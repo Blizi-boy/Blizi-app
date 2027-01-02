@@ -207,6 +207,10 @@ data class PhoneReport(
             }
         }
         if (screenChanged) lines.add("Screen changed.")
+        observed?.takeIf { it.isNotBlank() }?.let {
+            lines.add("")
+            lines.add(it)
+        }
         notice?.let { lines.add("") ; lines.add(it) }
         return lines.joinToString("\n")
     }
