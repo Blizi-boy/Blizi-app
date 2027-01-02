@@ -30,6 +30,9 @@ object PageChanges {
 
 /** Renders screen descriptions as human-readable text. */
 object ScreenText {
+    /** Enough to include a full feed screen's top bar and bottom navigation in one read. */
+    private const val MAX_LISTED_ELEMENTS = 120
+
     fun describe(
         packageName: String?,
         screenWidth: Int,
@@ -51,7 +54,7 @@ object ScreenText {
         } else {
             lines.add("Elements:")
             val toShow = if (find != null) elements.filter { it.matches(find) } else elements
-            toShow.take(40).forEach { el ->
+            toShow.take(MAX_LISTED_ELEMENTS).forEach { el ->
                 val flags = buildString {
                     if (el.clickable) append(" tapable")
                     if (el.editable) append(" editable")

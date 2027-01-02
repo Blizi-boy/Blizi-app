@@ -256,7 +256,17 @@ class PhoneExecutor(
                         val node = snapshot.nodes[pick.element.number]
                         Located.Ready(pick.element, node, pick.element.bounds)
                     }
-                    is Pick.Ambiguous -> Located.Problem("Ambiguous: ${target.selector.describe()}")
+                    is Pick.Ambiguous -> Located.Problem(
+                        buildString {
+                            append("Ambiguous: ${target.selector.describe()} matched ${pick.candidates.size} elements: ")
+                            append(
+                                pick.candidates.take(6).joinToString("; ") {
+                                    "[${it.number}] ${it.role} \"${it.label.take(40)}\""
+                                },
+                            )
+                            append(". Retry with element=<number> to pick one.")
+                        },
+                    )
                     is Pick.Missing -> Located.Problem("Not found: ${target.selector.describe()}")
                 }
             }
