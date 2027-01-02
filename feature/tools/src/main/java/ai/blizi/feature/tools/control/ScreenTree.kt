@@ -120,6 +120,8 @@ object ElementPicker {
 object ScreenTree {
     private const val MAX_ELEMENTS = 160
     private const val MAX_LABEL_CHARS = 120
+    private const val MAX_DEPTH = 40
+    private const val MAX_NODES = 800
     private const val WEB_CLASS = "WebView"
     private const val GECKO_CLASS = "GeckoView"
     private const val PROGRESS_CLASS = "ProgressBar"
@@ -137,6 +139,7 @@ object ScreenTree {
     ): ScreenSnapshot {
         val elements = mutableListOf<ScreenElement>()
         val nodes = mutableMapOf<Int, UiNode>()
+        val labels = mutableListOf<String>()
         var hidden = 0
         var webEmpty = false
         var fingerprint = FINGERPRINT_SEED
@@ -145,6 +148,7 @@ object ScreenTree {
             if (isProgress(node)) { /* loading indicator, skip counting */ }
             if (isWebHost(node) && node.childCount == 0) webEmpty = true
             val label = labelOf(node)
+            if (label.isNotEmpty()) labels += label
             fingerprint = mix(fingerprint, label.hashCode(), clipped.left, clipped.top, clipped.right, clipped.bottom, flagsOf(node))
             val interactive = node.isClickable || node.isLongClickable || node.isEditable || node.isScrollable || node.isCheckable
             if (label.isEmpty() && !interactive) return@walk
@@ -179,10 +183,8 @@ object ScreenTree {
         )
     }
 
-    private val labels = mutableListOf<String>()
-
     fun probe(root: UiNode?, screenWidth: Int, screenHeight: Int): ScreenProbe {
-        labels.clear()
+        val labels = mutableListOf<String>()
         var fingerprint = FINGERPRINT_SEED
         walk(root, Rect(0, 0, screenWidth, screenHeight)) { node, _, clipped ->
             val label = labelOf(node)
@@ -195,16 +197,25 @@ object ScreenTree {
     private fun walk(
         node: UiNode?,
         rect: Rect,
+        depth: Int = 0,
+        visited: IntArray = intArrayOf(0),
         callback: (UiNode, Rect, Rect) -> Unit,
     ) {
-        if (node == null) return
-        val full = rect
-        val clipped = Rect(rect).apply { intersect(node.bounds.toRect()) }
-        if (clipped.isEmpty()) return
-        callback(node, full, clipped)
-        // Children would be walked here via node.childCount, but UiNode doesn't expose children directly.
-        // In the MD3-Agent, children come from AccessibilityNodeInfo.getChildCount/getChild.
-        // For Blizi's port, children are expected to be pre-flattened or accessed via UiNode structure.
+        if (node == null || depth > MAX_DEPTH || visited[0] >= MAX_NODES) return
+        visited[0]++
+        val nodeRect = node.bounds.toRect()
+        val clipped = Rect(rect).apply { intersect(nodeRect) }
+        val visible = node.isVisible && !clipped.isEmpty()
+        if (visible) {
+            callback(node, nodeRect, clipped)
+        }
+        // Always descend into children up to childCount even if a container has no text or empty own rect.
+        val count = node.childCount.coerceIn(0, 200)
+        for (i in 0 until count) {
+            if (visited[0] >= MAX_NODES) break
+            val childNode = node.child(i) ?: continue
+            walk(childNode, if (!clipped.isEmpty()) clipped else rect, depth + 1, visited, callback)
+        }
     }
 
     private fun isProgress(node: UiNode): Boolean = node.className == PROGRESS_CLASS
@@ -253,10 +264,21 @@ object ScreenTree {
         return found
     }
 
-    private fun collectMatches(node: UiNode?, text: String, found: MutableList<UiNode>) {
-        if (node == null) return
+    private fun collectMatches(
+        node: UiNode?,
+        text: String,
+        found: MutableList<UiNode>,
+        depth: Int = 0,
+        visited: IntArray = intArrayOf(0),
+    ) {
+        if (node == null || depth > MAX_DEPTH || visited[0] >= MAX_NODES) return
+        visited[0]++
         if (node.label.contains(text, ignoreCase = true)) found += node
-        // Children not directly accessible via UiNode in this port
+        val count = node.childCount.coerceIn(0, 200)
+        for (i in 0 until count) {
+            if (visited[0] >= MAX_NODES) break
+            collectMatches(node.child(i), text, found, depth + 1, visited)
+        }
     }
 
     fun insideWeb(node: UiNode): Boolean {

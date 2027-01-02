@@ -191,29 +191,39 @@ class ServiceHost(
     }
 
     /** Converts an AccessibilityNodeInfo to a Blizi UiNode. */
-    fun fromAccessibilityNodeInfo(info: AccessibilityNodeInfo): UiNode {
+    fun fromAccessibilityNodeInfo(
+        info: AccessibilityNodeInfo,
+        parentNode: UiNode? = null,
+    ): UiNode {
         val label = buildString {
             val text = info.text ?: ""
             val contentDesc = info.contentDescription ?: ""
-            val combined = if (text.isNotEmpty()) text else contentDesc
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) info.hintText ?: "" else ""
+            val combined = when {
+                text.isNotEmpty() -> text
+                contentDesc.isNotEmpty() -> contentDesc
+                else -> hint
+            }
             if (combined.isNotEmpty()) {
                 append(combined.take(120))
             }
         }
         val bounds = android.graphics.Rect()
         info.getBoundsInScreen(bounds)
-        val clickable = info.isClickable || info.isLongClickable
+        val clickable = info.isClickable
+        val longClickable = info.isLongClickable
         val editable = info.isEditable
         val scrollable = info.isScrollable
         val checkable = info.isCheckable
-        return UiNode(
+        lateinit var node: UiNode
+        node = UiNode(
             packageName = info.packageName?.toString(),
             className = info.className?.toString(),
             viewId = info.viewIdResourceName?.toString(),
             label = label.toString(),
             bounds = ScreenBox(bounds.left, bounds.top, bounds.right, bounds.bottom),
             isClickable = clickable,
-            isLongClickable = clickable,
+            isLongClickable = longClickable,
             isEditable = editable,
             isScrollable = scrollable,
             isCheckable = checkable,
@@ -221,19 +231,29 @@ class ServiceHost(
             isFocused = info.isFocused,
             isVisible = info.isVisibleToUser,
             childCount = info.childCount,
-            parent = null,
+            parent = parentNode,
             text = info.text?.toString(),
-            refresh = { info.refresh() },
+            refresh = { runCatching { info.refresh() }.getOrDefault(false) },
             perform = { actionId: Int, arguments: Bundle? ->
-                if (arguments != null) {
-                    info.performAction(actionId, arguments)
-                } else {
-                    info.performAction(actionId)
-                }
+                runCatching {
+                    if (arguments != null) info.performAction(actionId, arguments)
+                    else info.performAction(actionId)
+                }.getOrDefault(false)
             },
             inputFocus = {
-                if (editable && info.isFocusable) fromAccessibilityNodeInfo(info) else null
+                val focused = runCatching { info.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                when {
+                    focused != null -> fromAccessibilityNodeInfo(focused)
+                    editable && info.isFocusable -> node
+                    else -> null
+                }
+            },
+            child = { index ->
+                runCatching { info.getChild(index) }.getOrNull()?.let { childInfo ->
+                    fromAccessibilityNodeInfo(childInfo, parentNode = node)
+                }
             },
         )
+        return node
     }
 }

@@ -73,6 +73,8 @@ data class UiNode(
     val perform: (actionId: Int, arguments: Bundle?) -> Boolean = { _, _ -> false },
     /** Focus this node if it's editable. */
     val inputFocus: () -> UiNode? = { null },
+    /** Fetch child node at [index], or null if unavailable. */
+    val child: (index: Int) -> UiNode? = { null },
 )
 
 /** A window in the accessibility tree. */
