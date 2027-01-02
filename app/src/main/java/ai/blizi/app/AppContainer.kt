@@ -62,8 +62,11 @@ class AppContainer(context: Context) {
     val phoneControl: PhoneControl by lazy {
         PhoneControl(appContext, phoneScope, serviceHolder)
     }
-    /** Floating living-body overlay attached to the phone-control service while tools run. */
-    val floatingOverlay: BliziFloatingOverlay by lazy { BliziFloatingOverlay() }
+    /** Floating living-body orb overlay attached to the phone-control service while tools run. */
+    val floatingOverlay: BliziFloatingOverlay by lazy { BliziFloatingOverlay(phoneControl.session) }
+
+    /** Full-screen edge-glow + live cursor overlay attached to the phone-control service. */
+    val screenEffectsOverlay: BliziScreenEffectsOverlay by lazy { BliziScreenEffectsOverlay(phoneControl.session) }
 
     /** Tool registry: built-in + connected tools, permission-aware execution. */
     val toolRegistry: ToolRegistry by lazy {

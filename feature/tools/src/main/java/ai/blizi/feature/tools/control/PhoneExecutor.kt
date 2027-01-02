@@ -32,6 +32,7 @@ class PhoneExecutor(
     internal val waiter = Waiter({ host: PhoneHost -> reader.probe(host) }, { System.currentTimeMillis() })
 
     suspend fun run(host: PhoneHost, request: PhoneRequest, guard: ActionGuard?): PhoneReport {
+        session.clearStop()
         session.setAgentBusy(true)
         try {
             return runSteps(host, request, guard)
@@ -43,6 +44,7 @@ class PhoneExecutor(
     private suspend fun runSteps(host: PhoneHost, request: PhoneRequest, guard: ActionGuard?): PhoneReport {
         val reports = mutableListOf<StepReport>()
         for (step in request.steps) {
+            if (session.stopRequested.value) break
             val result = perform(host, step.action, step.say)
             reports += StepReport(step.action.title, result)
             if (result is ActionResult.Failed && request.stopOnError) break
@@ -89,22 +91,58 @@ class PhoneExecutor(
         }
     }
 
+    private suspend fun tap(host: PhoneHost, target: Target?, say: String?): ActionResult {
+        val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
+        if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
+        val x = located.box.centerX
+        val y = located.box.centerY
+        val label = located.element.label.takeIf { it.isNotBlank() }?.take(32) ?: "[${located.element.number}]"
+        val caption = say ?: "Tap $label"
+        return session.click(x, y, caption) {
+            if (pressElement(host, located)) ActionResult.Done("Tapped [${located.element.number}]")
+            else ActionResult.Failed("Tap did not go through")
+        }
+    }
+
     private suspend fun longPress(host: PhoneHost, target: Target?, say: String?): ActionResult {
         val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
         if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
-        val ok = host.longPress(located.box.centerX, located.box.centerY)
-        return if (ok) ActionResult.Done("Long-pressed [${located.element.number}]") else ActionResult.Failed("Long press cancelled")
+        val x = located.box.centerX
+        val y = located.box.centerY
+        val label = located.element.label.takeIf { it.isNotBlank() }?.take(32) ?: "[${located.element.number}]"
+        val caption = say ?: "Long-press $label"
+        return session.click(x, y, caption) {
+            if (host.longPress(x, y)) ActionResult.Done("Long-pressed [${located.element.number}]")
+            else ActionResult.Failed("Long press cancelled")
+        }
     }
 
     private suspend fun doubleTap(host: PhoneHost, target: Target?, say: String?): ActionResult {
         val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
         if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
-        val ok = host.doubleTap(located.box.centerX, located.box.centerY)
-        return if (ok) ActionResult.Done("Double-tapped [${located.element.number}]") else ActionResult.Failed("Double tap cancelled")
+        val x = located.box.centerX
+        val y = located.box.centerY
+        val label = located.element.label.takeIf { it.isNotBlank() }?.take(32) ?: "[${located.element.number}]"
+        val caption = say ?: "Double-tap $label"
+        return session.doubleClick(x, y, caption) {
+            if (host.doubleTap(x, y)) ActionResult.Done("Double-tapped [${located.element.number}]")
+            else ActionResult.Failed("Double tap cancelled")
+        }
     }
 
     private suspend fun swipe(host: PhoneHost, spec: SwipeSpec): ActionResult {
-        val ok = host.swipe(ScreenPoint(spec.fromX, spec.fromY), ScreenPoint(spec.toX, spec.toY), spec.durationMs)
+        val dx = Math.abs(spec.toX - spec.fromX)
+        val dy = Math.abs(spec.toY - spec.fromY)
+        val direction = when {
+            dy > dx -> if (spec.toY > spec.fromY) "down" else "up"
+            else -> if (spec.toX > spec.fromX) "right" else "left"
+        }
+        val caption = "Swipe $direction"
+        val ok = session.dragging(spec.fromX, spec.fromY, spec.toX, spec.toY, spec.durationMs, caption) {
+            if (host.swipe(ScreenPoint(spec.fromX, spec.fromY), ScreenPoint(spec.toX, spec.toY), spec.durationMs))
+                ActionResult.Done("Swiped")
+            else ActionResult.Failed("Swipe cancelled")
+        }
         return if (ok) ActionResult.Done("Swiped") else ActionResult.Failed("Swipe cancelled")
     }
 
@@ -118,19 +156,6 @@ class PhoneExecutor(
             val reason = e.message?.trim()?.take(200)?.takeIf { it.isNotEmpty() } ?: e.javaClass.simpleName
             ActionResult.Failed("Could not open link: $reason")
         }
-    }
-
-    private suspend fun tap(host: PhoneHost, target: Target?, say: String?): ActionResult {
-        val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
-        if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
-        val x = located.box.centerX
-        val y = located.box.centerY
-        val caption = say ?: "tap [${located.element.number}]"
-        val result = session.click(x, y, caption) {
-            if (pressElement(host, located)) ActionResult.Done("Tapped [${located.element.number}]")
-            else ActionResult.Failed("Tap did not go through")
-        }
-        return result
     }
 
     private suspend fun tapPoint(host: PhoneHost, x: Int, y: Int, say: String?): ActionResult =
@@ -150,6 +175,7 @@ class PhoneExecutor(
     }
 
     private suspend fun type(host: PhoneHost, action: PhoneActionType, say: String?): ActionResult {
+        session.say("Typing \"${action.text.take(24)}\"")
         val field = action.target?.let { target ->
             val located = locate(host, target)
             if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
@@ -208,6 +234,7 @@ class PhoneExecutor(
                 "Could not open ${app.label} (${app.packageName}): its launcher activity is unavailable (it may be disabled or uninstalled)",
             )
         val match = matchNote(apps, name, app)
+        session.say("Opening $name…")
         try {
             host.start(intent)
         } catch (e: Exception) {

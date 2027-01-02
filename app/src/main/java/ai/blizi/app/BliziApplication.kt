@@ -18,9 +18,6 @@ class BliziApplication : Application(), AccessibilityServiceLifecycle {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        // PhoneUseSession.agentBusy is a plain Boolean, so poll it to keep the floating overlay
-        // in sync with real phone work; phone tool calls also drive it directly via the decorator.
-        container.floatingOverlay.observeBusy(appScope) { container.phoneControl.session.agentBusy }
         appScope.launch {
             container.log.info("App", "${BliziInfo.NAME} ${BliziInfo.VERSION} (Phase ${BliziInfo.PHASE}) started")
         }
@@ -29,9 +26,11 @@ class BliziApplication : Application(), AccessibilityServiceLifecycle {
     override fun onAccessibilityServiceConnected(service: AccessibilityService) {
         container.phoneControl.attach(service)
         container.floatingOverlay.attach(service)
+        container.screenEffectsOverlay.attach(service)
     }
 
     override fun onAccessibilityServiceDisconnected(service: AccessibilityService) {
+        container.screenEffectsOverlay.detach(service)
         container.floatingOverlay.detach(service)
         container.phoneControl.detach(service)
     }

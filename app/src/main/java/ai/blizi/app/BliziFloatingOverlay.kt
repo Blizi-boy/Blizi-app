@@ -12,12 +12,12 @@ import ai.blizi.feature.tools.optionalString
 import ai.blizi.feature.tools.phone.PhoneActionTool
 import ai.blizi.feature.tools.phone.PhoneScreenshotTool
 import ai.blizi.feature.tools.phone.PhoneScreenTool
+import ai.blizi.feature.tools.control.PhoneUseSession
 import ai.blizi.feature.voice.VoiceFeatures
 import android.accessibilityservice.AccessibilityService
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.os.Build
@@ -26,13 +26,9 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -40,18 +36,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,11 +59,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,119 +85,112 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlin.math.roundToInt
 
 /** Default caption shown before any phone tool has reported a more specific action. */
 private const val DEFAULT_CAPTION = "Working on your phone…"
 private const val MAX_CAPTION_CHARS = 60
 
-/** Timing for the floating pill lifecycle and busy polling. */
-private const val BUSY_POLL_MS = 120L
+/** Timing for the floating pill lifecycle. */
 private const val SHOW_ANIM_MS = 180L
 private const val HIDE_ANIM_MS = 160L
 private const val IDLE_LINGER_MS = 900L
+private const val ORB_SNAP_MS = 200L
+private const val DOUBLE_TAP_MS = 300L
+private const val PULSE_PERIOD_MS = 1500
 
 /** Window placement and geometry. */
 private const val EDGE_MARGIN_DP = 12f
-private const val PILL_HEIGHT_DP = 62f
-private const val ORB_SIZE_DP = 54f
+private const val PILL_HEIGHT_DP = 72f
+private const val ORB_SIZE_DP = 56f
 private const val CAPTION_MAX_WIDTH_DP = 178f
-private const val PULSE_PERIOD_MS = 1500
+private const val STOP_BUTTON_DP = 36f
 
 private val PillShape = RoundedCornerShape(percent = 50)
 private val PillHeight = PILL_HEIGHT_DP.dp
 private val OrbSize = ORB_SIZE_DP.dp
 private val CaptionMaxWidth = CAPTION_MAX_WIDTH_DP.dp
+private val StopButtonSize = STOP_BUTTON_DP.dp
 private val PillBackgroundTop = Color(0xF2151C27)
 private val PillBackgroundBottom = Color(0xE6080D14)
 private val PillBorderTop = Color.White.copy(alpha = 0.22f)
 private val PillBorderBottom = Color.White.copy(alpha = 0.05f)
 private val CaptionColor = Color(0xFFF1F6FC)
-
-/** Matches [BliziMode.EXECUTING]'s accent so the pulse ring flows into the orb face. */
-private val WorkingAccent = Color(0xFFFF9900)
+private val StopColor = Color(0xCCFF4444)
 
 private val ZeroVoiceFeatures: () -> VoiceFeatures = { VoiceFeatures.ZERO }
 
 /**
- * Floating "living body" overlay shown over other apps while Blizi is operating the phone.
+ * Floating "living body" orb shown over other apps while Blizi is operating the phone.
  *
  * The window is a `TYPE_ACCESSIBILITY_OVERLAY` attached to the currently connected
- * [AccessibilityService] (so no `SYSTEM_ALERT_WINDOW` permission is needed). It only exists
- * while work is happening ([sessionBusy] from `PhoneUseSession.agentBusy` polling or an
- * instrumented phone tool call is in flight) and is removed immediately when the service
- * disconnects. All window operations are confined to the main thread and wrapped in
- * [runCatching] so a missing token or dying service can never crash the app.
+ * [AccessibilityService] (so no `SYSTEM_ALERT_WINDOW` permission is needed). It is driven
+ * directly by [PhoneUseSession] flows ([session.busy], [session.overlayHidden],
+ * [session.cursor]) — no polling loop. It hides immediately while screenshots are captured so
+ * the orb never appears in a captured screen, and shows a distinct luminous Blizi orb with a
+ * live caption and a working STOP button while Blizi works.
  */
-class BliziFloatingOverlay {
+class BliziFloatingOverlay(private val session: PhoneUseSession) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var service: AccessibilityService? = null
+    private var windowManager: WindowManager? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var host: Host? = null
+    private var activeTools = 0
+    private var appearAnimator: ValueAnimator? = null
+    private var dismissAnimator: ValueAnimator? = null
+    private var observeJob: kotlinx.coroutines.Job? = null
+
     private val caption = MutableStateFlow(DEFAULT_CAPTION)
 
     private val hideRunnable = Runnable {
         if (!isWorking) hideAnimated()
     }
 
-    // All fields below are only read or mutated on the main thread.
-    private var service: AccessibilityService? = null
-    private var windowManager: WindowManager? = null
-    private var params: WindowManager.LayoutParams? = null
-    private var host: Host? = null
-    private var activeTools = 0
-    private var sessionBusy = false
-    private var appearAnimator: ValueAnimator? = null
-    private var dismissAnimator: ValueAnimator? = null
-
+    /** True while phone work is happening (busy flow or an in-flight decorated tool call). */
     private val isWorking: Boolean
-        get() = sessionBusy || activeTools > 0
+        get() = session.busy.value || activeTools > 0
 
     /**
-     * Polls [busy] (backed by `PhoneUseSession.agentBusy`, which is a plain Boolean) and
-     * shows/hides the overlay as it changes. Intended to be started once for the app process.
+     * Attaches the overlay to a connected accessibility service and starts observing
+     * [session.busy] / [session.overlayHidden]. Idempotent.
      */
-    fun observeBusy(scope: CoroutineScope, busy: () -> Boolean) {
-        scope.launch {
-            var lastBusy = false
-            while (isActive) {
-                val current = runCatching { busy() }.getOrDefault(false)
-                if (current != lastBusy) {
-                    lastBusy = current
-                    setSessionBusy(current)
-                }
-                delay(BUSY_POLL_MS)
-            }
-        }
-    }
-
-    /** Attaches the overlay to a connected accessibility service. Idempotent. */
     fun attach(service: AccessibilityService) {
-        postToMain {
+        mainHandler.post {
             if (this.service === service) {
-                refreshVisibility()
-                return@postToMain
+                applyVisibility()
+                return@post
             }
+            stopObserving()
             hideImmediately()
             this.service = service
             windowManager = runCatching { service.getSystemService(WindowManager::class.java) }.getOrNull()
             params = null
-            if (isWorking) ensureShown()
+            startObserving()
+            applyVisibility()
         }
     }
 
     /**
      * Detaches the overlay from [service] (or whichever service is attached when null) and
-     * removes the window synchronously so the dying service never leaks a window.
+     * removes the window synchronously so the dying service never leaks a window. Ignores a
+     * mismatched service.
      */
     fun detach(service: AccessibilityService? = null) {
-        postToMain {
-            if (service != null && this.service !== service) return@postToMain
+        mainHandler.post {
+            if (service != null && this.service !== service) return@post
+            stopObserving()
             hideImmediately()
             this.service = null
             windowManager = null
@@ -205,13 +198,59 @@ class BliziFloatingOverlay {
         }
     }
 
-    /** Mirrors `PhoneUseSession.agentBusy`. */
-    fun setSessionBusy(busy: Boolean) {
-        postToMain {
-            if (sessionBusy == busy) return@postToMain
-            sessionBusy = busy
-            refreshVisibility()
+    /** Brings [MainActivity] to the front from the accessibility service. */
+    fun returnToBlizi(service: AccessibilityService) {
+        runCatching {
+            val intent = Intent(service, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            }
+            service.startActivity(intent)
         }
+    }
+
+    /** Brings [MainActivity] to the front using the currently attached service, if any. */
+    fun returnToBlizi() {
+        val svc = service ?: return
+        returnToBlizi(svc)
+    }
+
+    private fun startObserving() {
+        stopObserving()
+        observeJob = scope.launch {
+            combine(session.busy, session.overlayHidden) { busy, hidden -> busy to hidden }
+                .collect { (busy, hidden) ->
+                    sessionBusyAndHidden = busy to hidden
+                    mainHandler.post { applyVisibility() }
+                }
+        }
+    }
+
+    private fun stopObserving() {
+        observeJob?.cancel()
+        observeJob = null
+    }
+
+    // cached latest (busy, hidden) so decorator-driven updates can re-apply visibility
+    private var sessionBusyAndHidden: Pair<Boolean, Boolean> = Pair(false, false)
+
+    private fun applyVisibility() {
+        val (busy, hidden) = sessionBusyAndHidden
+        val workActive = busy || activeTools > 0
+        if (hidden) {
+            mainHandler.removeCallbacks(hideRunnable)
+            hideImmediately()
+            return
+        }
+        if (workActive) {
+            mainHandler.removeCallbacks(hideRunnable)
+            ensureShown()
+            return
+        }
+        scheduleHide()
     }
 
     /**
@@ -219,26 +258,22 @@ class BliziFloatingOverlay {
      * tool count, updates the live caption, and shows the pill immediately.
      */
     fun onPhoneToolStarted(caption: String? = null) {
-        postToMain {
+        mainHandler.post {
             activeTools += 1
             caption?.trim()?.takeIf { it.isNotEmpty() }?.let { value ->
                 this.caption.value = value.take(MAX_CAPTION_CHARS)
             }
-            ensureShown()
+            applyVisibility()
         }
     }
 
     /** Called by the phone tool decorator when a phone tool finishes (including cancellation). */
     fun onPhoneToolFinished() {
-        postToMain {
+        mainHandler.post {
             activeTools = (activeTools - 1).coerceAtLeast(0)
-            refreshVisibility()
+            applyVisibility()
         }
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Main-thread window management
-    // ---------------------------------------------------------------------------------------
 
     private fun postToMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -246,43 +281,6 @@ class BliziFloatingOverlay {
         } else {
             mainHandler.post { runCatching(block) }
         }
-    }
-
-    private fun refreshVisibility() {
-        if (isWorking) ensureShown() else scheduleHide()
-    }
-
-    private fun ensureShown() {
-        mainHandler.removeCallbacks(hideRunnable)
-        val svc = service ?: return
-        val wm = windowManager
-            ?: runCatching { svc.getSystemService(WindowManager::class.java) }.getOrNull()
-                ?.also { windowManager = it }
-            ?: return
-
-        val existing = host
-        if (existing != null) {
-            cancelDismiss()
-            if (existing.view.alpha < 1f) {
-                animateAlpha(existing, existing.view.alpha, 1f, SHOW_ANIM_MS, appearing = true)
-            }
-            return
-        }
-
-        val layoutParams = params ?: createParams(svc).also { params = it }
-        val created = Host(svc) {
-            FloatingPill(caption = caption, onDrag = ::dragBy)
-        }
-
-        created.view.alpha = 0f
-        val added = runCatching { wm.addView(created.view, layoutParams) }.isSuccess
-        if (!added) {
-            runCatching { created.destroy() }
-            return
-        }
-        host = created
-        runCatching { created.resume() }
-        animateAlpha(created, 0f, 1f, SHOW_ANIM_MS, appearing = true)
     }
 
     private fun scheduleHide() {
@@ -343,9 +341,8 @@ class BliziFloatingOverlay {
                     target.view.alpha = animation.animatedValue as Float
                 }
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    // Cancelled animators have already been unregistered (and must not act).
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (appearing) {
                         if (appearAnimator === animation) {
                             appearAnimator = null
@@ -375,10 +372,48 @@ class BliziFloatingOverlay {
         caption.value = DEFAULT_CAPTION
     }
 
-    private fun dragBy(dx: Float, dy: Float) {
+    private fun ensureShown() {
+        val svc = service ?: return
+        val wm = windowManager
+            ?: runCatching { svc.getSystemService(WindowManager::class.java) }.getOrNull()
+                ?.also { windowManager = it }
+            ?: return
+
+        val existing = host
+        if (existing != null) {
+            cancelDismiss()
+            if (existing.view.alpha < 1f) {
+                animateAlpha(existing, existing.view.alpha, 1f, SHOW_ANIM_MS, appearing = true)
+            }
+            return
+        }
+
+        val layoutParams = params ?: createParams(svc).also { params = it }
+        val created = Host(svc) {
+            FloatingPill(session, onStop = ::requestStopUi, onReturnToBlizi = ::returnToBlizi, onDrag = ::dragOrb, onDragEnd = ::snapOrbToEdge)
+        }
+
+        created.view.alpha = 0f
+        val added = runCatching { wm.addView(created.view, layoutParams) }.isSuccess
+        if (!added) {
+            runCatching { created.destroy() }
+            return
+        }
+        host = created
+        runCatching { created.resume() }
+        animateAlpha(created, 0f, 1f, SHOW_ANIM_MS, appearing = true)
+    }
+
+    /** STOP was tapped: signal the session and pin the caption to "Stopping…". */
+    private fun requestStopUi() {
+        session.requestStop()
+        caption.value = "Stopping…"
+    }
+
+    private fun dragOrb(dx: Float, dy: Float) {
         val current = host ?: return
         val wm = windowManager ?: return
-        val layoutParams = params ?: return
+        val lp = params ?: return
         val bounds = screenSize(wm)
         val density = current.view.resources.displayMetrics.density
         val edge = (EDGE_MARGIN_DP * density).roundToInt()
@@ -386,10 +421,38 @@ class BliziFloatingOverlay {
         val viewHeight = current.view.height.coerceAtLeast(0)
         val maxX = (bounds.x - viewWidth - edge).coerceAtLeast(edge)
         val maxY = (bounds.y - viewHeight - edge).coerceAtLeast(edge)
-        // Gravity is TOP or END, so x is the inset from the end edge: dragging right reduces x.
-        layoutParams.x = (layoutParams.x - dx.roundToInt()).coerceIn(edge, maxX)
-        layoutParams.y = (layoutParams.y + dy.roundToInt()).coerceIn(edge, maxY)
-        runCatching { wm.updateViewLayout(current.view, layoutParams) }
+        // Gravity is TOP or START, so x is the inset from the start edge.
+        lp.x = (lp.x + dx.roundToInt()).coerceIn(edge, maxX)
+        lp.y = (lp.y + dy.roundToInt()).coerceIn(edge, maxY)
+        runCatching { wm.updateViewLayout(current.view, lp) }
+    }
+
+    private fun snapOrbToEdge() {
+        val current = host ?: return
+        val wm = windowManager ?: return
+        val lp = params ?: return
+        val bounds = screenSize(wm)
+        val density = current.view.resources.displayMetrics.density
+        val edge = (EDGE_MARGIN_DP * density).roundToInt()
+        val viewWidth = current.view.width.coerceAtLeast(0)
+        val left = bounds.x - viewWidth - lp.x
+        val centerX = left + viewWidth / 2f
+        val targetX = if (centerX > bounds.x / 2f) {
+            // Closer to the right edge: tuck against the right.
+            bounds.x - viewWidth - edge
+        } else {
+            edge
+        }
+        val from = lp.x.toFloat()
+        val anim = ValueAnimator.ofFloat(from, targetX.toFloat()).apply {
+            duration = ORB_SNAP_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { a ->
+                lp.x = (a.animatedValue as Float).toInt()
+                runCatching { wm.updateViewLayout(current.view, lp) }
+            }
+        }
+        anim.start()
     }
 
     private fun createParams(context: Context): WindowManager.LayoutParams {
@@ -403,7 +466,7 @@ class BliziFloatingOverlay {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
+            gravity = Gravity.TOP or Gravity.START
             x = edge
             y = statusBarHeight(context) + edge
         }
@@ -477,139 +540,171 @@ class BliziFloatingOverlay {
 }
 
 // -------------------------------------------------------------------------------------------
-// Compose pill UI
+// Compose pill UI: living Blizi orb + live caption + STOP button
 // -------------------------------------------------------------------------------------------
 
 @Composable
 private fun FloatingPill(
-    caption: StateFlow<String>,
+    session: PhoneUseSession,
+    onStop: () -> Unit,
+    onReturnToBlizi: () -> Unit,
     onDrag: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit,
 ) {
-    val text by caption.collectAsState()
+    val cursor by session.cursor.collectAsState()
+    val decoratorCaption by pillCaption.collectAsState()
+    var stopping by remember { mutableStateOf(false) }
+    // A new tool/caption clears the manual "Stopping…" override.
+    LaunchedEffect(Pair(cursor.caption, decoratorCaption)) {
+        stopping = false
+    }
+    val liveCaption = if (cursor.caption.isNullOrBlank()) null else cursor.caption
+    val displayCaption = if (stopping) "Stopping…" else
+        liveCaption ?: decoratorCaption.takeIf { it.isNotBlank() } ?: DEFAULT_CAPTION
 
-    val infinite = rememberInfiniteTransition(label = "overlayPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
+    val pulse by animateFloatAsState(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = PULSE_PERIOD_MS, easing = LinearEasing),
+            animation = tween(durationMillis = PULSE_PERIOD_MS),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "overlayPulsePhase",
+    )
+    val ringTravel by animateFloatAsState(
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200),
+            repeatMode = RepeatMode.Restart,
+        ),
     )
 
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
-    val appearScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.86f,
-        animationSpec = spring(
-            dampingRatio = 0.62f,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "overlayAppearScale",
-    )
+    var lastTap by remember { mutableLongStateOf(0L) }
 
     Box(
         modifier = Modifier
-            .graphicsLayer {
-                scaleX = appearScale
-                scaleY = appearScale
-                transformOrigin = TransformOrigin(1f, 0.5f)
-            }
-            .pointerInput(Unit) { dragPill(onDrag) },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Row(
-            modifier = Modifier
-                .height(PillHeight)
-                .clip(PillShape)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(PillBackgroundTop, PillBackgroundBottom),
-                    ),
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(PillBorderTop, PillBorderBottom),
-                    ),
-                    shape = PillShape,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier.size(PillHeight),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(Modifier.matchParentSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val maxRadius = size.minDimension / 2f
-                    val radius = maxRadius * (0.80f + 0.18f * pulse)
-                    val alpha = (1f - pulse) * 0.55f
-                    drawCircle(
-                        color = WorkingAccent.copy(alpha = alpha),
-                        radius = radius,
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx()),
-                    )
+            .height(PillHeight)
+            .clip(PillShape)
+            .background(
+                Brush.horizontalGradient(colors = listOf(PillBackgroundTop, PillBackgroundBottom)),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(colors = listOf(PillBorderTop, PillBorderBottom)),
+                shape = PillShape,
+            )
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val touchSlop = viewConfiguration.touchSlop
+                    var dragging = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (dragging) {
+                                change.consume()
+                                onDragEnd()
+                            } else {
+                                val now = System.currentTimeMillis()
+                                if (now - lastTap < DOUBLE_TAP_MS && lastTap != 0L) {
+                                    onReturnToBlizi()
+                                }
+                                lastTap = now
+                                // Do not consume the tap: BliziOrbFace squints on tap.
+                            }
+                            break
+                        }
+                        if (!dragging) {
+                            val totalX = change.position.x - down.position.x
+                            val totalY = change.position.y - down.position.y
+                            if (totalX * totalX + totalY * totalY > touchSlop * touchSlop) {
+                                dragging = true
+                                change.consume()
+                            }
+                        } else {
+                            val delta = change.position - change.previousPosition
+                            if (delta.x != 0f || delta.y != 0f) onDrag(delta.x, delta.y)
+                            change.consume()
+                        }
+                    }
                 }
-                BliziOrbFace(
-                    voiceFeatures = ZeroVoiceFeatures,
-                    mood = BliziMode.EXECUTING,
-                    size = OrbSize,
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // Animated sweeping outer energy ring + cyan/amber glow halo around the orb.
+        Box(modifier = Modifier.size(OrbSize)) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension / 2f
+                val ringStroke = 4f
+                val ringBounds = ComposeRect(
+                    Offset(ringStroke / 2f, ringStroke / 2f),
+                    Size(size.width - ringStroke, size.height - ringStroke),
                 )
+                val sweep = Brush.sweepGradient(
+                    colors = listOf(Color(0xFF00D4FF), Color(0xFFFF9900), Color(0xFF00D4FF)),
+                    center = center,
+                )
+                drawArc(
+                    brush = sweep,
+                    startAngle = ringTravel * 360f,
+                    sweepAngle = 80f,
+                    useCenter = false,
+                    topLeft = ringBounds.topLeft,
+                    size = ringBounds.size,
+                    style = Stroke(width = ringStroke),
+                )
+                drawCircle(color = Color(0xFF00D4FF).copy(alpha = 0.30f * pulse), center = center, radius = radius * 1.5f)
+                drawCircle(color = Color(0xFFFF9900).copy(alpha = 0.20f * pulse), center = center, radius = radius * 2.05f)
             }
-            BasicText(
-                text = text,
-                style = TextStyle(
-                    color = CaptionColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.1.sp,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = CaptionMaxWidth)
-                    .padding(start = 2.dp, end = 16.dp),
+            BliziOrbFace(
+                voiceFeatures = ZeroVoiceFeatures,
+                mood = BliziMode.EXECUTING,
+                size = OrbSize,
             )
         }
+        BasicText(
+            text = displayCaption,
+            style = TextStyle(
+                color = CaptionColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.1.sp,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = CaptionMaxWidth)
+                .padding(start = 8.dp, end = 8.dp),
+        )
+        StopButton(onStop = onStop)
+    }
+}
+
+/** Compact red-tinted STOP button on the living orb pill. */
+@Composable
+private fun StopButton(onStop: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(StopButtonSize)
+            .clip(CircleShape)
+            .background(StopColor)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onStop() })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = "✕",
+            style = TextStyle(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+        )
     }
 }
 
 /**
- * Dragging for the pill. Watches the Initial pointer pass so a real drag consumes movement
- * before the orb's tap detector sees it (cancelling the tap), while a plain tap never gets
- * consumed here and still reaches [BliziOrbFace]'s built-in squint animation.
+ * Private mutable holder for the decorator-driven caption so [FloatingPill] can read it as
+ * Compose state without exposing it as a public API.
  */
-private suspend fun PointerInputScope.dragPill(onDrag: (Float, Float) -> Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val touchSlop = viewConfiguration.touchSlop
-        var dragging = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-                if (dragging) change.consume()
-                break
-            }
-            if (!dragging) {
-                val totalX = change.position.x - down.position.x
-                val totalY = change.position.y - down.position.y
-                if (totalX * totalX + totalY * totalY > touchSlop * touchSlop) {
-                    dragging = true
-                    change.consume()
-                    onDrag(totalX, totalY)
-                }
-            } else {
-                val delta = change.position - change.previousPosition
-                if (delta.x != 0f || delta.y != 0f) onDrag(delta.x, delta.y)
-                change.consume()
-            }
-        }
-    }
-}
+private val pillCaption: MutableStateFlow<String> = MutableStateFlow(DEFAULT_CAPTION)
 
 // -------------------------------------------------------------------------------------------
 // Phone tool decorator: drives overlay visibility + live captions from real tool arguments
