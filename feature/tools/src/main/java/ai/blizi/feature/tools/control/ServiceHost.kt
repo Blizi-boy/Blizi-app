@@ -87,7 +87,11 @@ class ServiceHost(
 
     override suspend fun longPress(x: Int, y: Int): Boolean = injector.longPress(x, y, PhoneGestures.LONG_PRESS_MS)
 
-    override suspend fun doubleTap(x: Int, y: Int): Boolean = injector.tap(x, y) && injector.tap(x, y)
+    override suspend fun doubleTap(x: Int, y: Int): Boolean {
+        if (!injector.tap(x, y)) return false
+        kotlinx.coroutines.delay(70L)
+        return injector.tap(x, y)
+    }
 
     override suspend fun swipe(from: ScreenPoint, to: ScreenPoint, durationMs: Long): Boolean =
         injector.swipe(from, to, durationMs)

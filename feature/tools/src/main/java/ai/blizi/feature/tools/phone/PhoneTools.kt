@@ -79,7 +79,7 @@ class PhoneScreenTool(
     }
 
     private suspend fun PhoneDesk.withPicture(text: String, attachments: AttachmentStore): ToolOutcome {
-        val result = screenshot(ScreenRegion.Full, marks = true)
+        val result = control.session.withOverlayHidden { screenshot(ScreenRegion.Full, marks = true) }
         return when (result) {
             is ScreenshotResult.Failed -> ToolOutcome("$text\n\nNo screenshot: ${result.reason}")
             is ScreenshotResult.Captured -> {
@@ -149,7 +149,7 @@ class PhoneScreenshotTool(
 
     override suspend fun execute(arguments: JsonObject, settings: ToolSettings, context: ToolContext): ToolOutcome {
         val desk = control.mainDesk(context.chatId ?: "")
-        val result = desk.screenshot(region(arguments), arguments.optionalBoolean("marks") ?: false, arguments.optionalString("say"))
+        val result = control.session.withOverlayHidden { desk.screenshot(region(arguments), arguments.optionalBoolean("marks") ?: false, arguments.optionalString("say")) }
         return when (result) {
             is ScreenshotResult.Failed -> ToolOutcome.error(result.reason)
             is ScreenshotResult.Captured -> {
