@@ -38,7 +38,14 @@ object BliziPersonality {
                     "{\"action\":\"open_app\",\"app\":\"<App Name>\"} — do NOT refuse or tell the user to open it themselves. " +
                     "For phone tasks, inspect the screen with ${screenTools.joinToString(" or ")} before tapping or typing with " +
                     "phone_action. If a phone tool reports that Accessibility is disconnected, tell the user honestly " +
-                    "that the action was not completed and ask them to enable Blizi's Accessibility service in Android Settings."
+                    "that the action was not completed and ask them to enable Blizi's Accessibility service in Android Settings. " +
+                    "Stay inside the app the user named: open it and finish the task there; never switch to a different app " +
+                    "such as Messages or SMS unless the user asks for it. " +
+                    "To type, pass both the element number and the text, e.g. " +
+                    "{\"action\":\"type\",\"element\":5,\"text\":\"hello\",\"submit\":true}; tap an input field first if needed. " +
+                    "If a phone_action step fails, read its error and adjust (for example use element=<number> when it lists " +
+                    "candidates); do not repeat the same failing call. " +
+                    "Only say a message or task is done after the screen confirms it (for example the text appears in the chat)."
             }
             PHONE_ACTION_TOOL in toolNames -> {
                 "phone_action is enabled, but no phone screen inspection tool is enabled. Do not claim to have inspected " +

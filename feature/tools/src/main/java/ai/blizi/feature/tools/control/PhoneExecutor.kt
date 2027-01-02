@@ -155,8 +155,8 @@ class PhoneExecutor(
             if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
             located
         }
-        val editable = field?.node ?: reader.frontRoot(host)?.inputFocus()
-        if (editable == null) return ActionResult.Failed("No input field is focused")
+        val editable = field?.node ?: focusedInput(host)
+            ?: return ActionResult.Failed("No input field is focused. Tap the input field first, or pass element=<number>.")
         if (!editable.isEditable) return ActionResult.Failed("Not a text field")
         // Focus the field first, then set its text via Accessibility ACTION_SET_TEXT.
         editable.perform(AccessibilityNodeInfo.ACTION_FOCUS, null)
@@ -171,6 +171,16 @@ class PhoneExecutor(
             editable.perform(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id, null)
         }
         return ActionResult.Done("Typed: ${action.text.take(60)}")
+    }
+
+    /** The focused input, or the only editable field on screen when the model typed without tapping one. */
+    private fun focusedInput(host: PhoneHost): UiNode? {
+        val focused = reader.frontRoot(host)?.inputFocus()
+        if (focused != null && focused.isEditable) return focused
+        val snapshot = reader.snapshot(host)
+        return snapshot.nodes.values
+            .filter { it.isEditable && it.isVisible && !it.bounds.isEmpty() }
+            .singleOrNull()
     }
 
     private suspend fun scroll(host: PhoneHost, direction: SwipeDirection, say: String?): ActionResult {

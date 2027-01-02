@@ -14,6 +14,9 @@ object PhoneRequestParser {
     const val MAX_STEPS = 10
     const val ACTIONS = "tap, long_press, double_tap, tap_at, type, scroll, scroll_to, swipe, drag, press, open_app, open_link, show_user, wait, wait_for"
 
+    /** Common parameter names models use instead of `text` for the type action. */
+    private val TEXT_ALIASES = listOf("value", "message", "input", "query")
+
     fun parse(arguments: JsonObject): PhoneRequest {
         val steps = mutableListOf<PhoneStep>()
         val singleAction = optString(arguments, "action")
@@ -53,8 +56,8 @@ object PhoneRequestParser {
                 y = requireInt(args, "y"),
             )
             "type" -> PhoneActionType(
-                text = requireString(args, "text"),
-                target = targetOrNull(args),
+                text = typedText(args),
+                target = typeTargetOrNull(args),
                 submit = optBoolean(args, "submit") ?: false,
             )
             "scroll" -> PhoneActionScroll(
@@ -120,8 +123,26 @@ object PhoneRequestParser {
         return null
     }
 
-    private fun selectorOrNull(args: JsonObject): ElementSelector? {
-        val text = optString(args, "text")
+    /** For type, `text` is the content to enter, never a selector; only element/id/role target the field. */
+    private fun typeTargetOrNull(args: JsonObject): ai.blizi.feature.tools.control.Target? {
+        val element = optInt(args, "element")
+        if (element != null) return ai.blizi.feature.tools.control.Target.Numbered(element)
+        val selector = selectorOrNull(args, includeText = false)
+        if (selector != null) return ai.blizi.feature.tools.control.Target.Selected(selector)
+        return null
+    }
+
+    private fun typedText(args: JsonObject): String {
+        val value = optString(args, "text")
+            ?: TEXT_ALIASES.firstNotNullOfOrNull { optString(args, it) }
+        return value ?: throw ToolArgumentException(
+            "type needs \"text\" (the characters to type), e.g. " +
+                "{\"action\":\"type\",\"element\":5,\"text\":\"hello\",\"submit\":true}",
+        )
+    }
+
+    private fun selectorOrNull(args: JsonObject, includeText: Boolean = true): ElementSelector? {
+        val text = if (includeText) optString(args, "text") else null
         val id = optString(args, "id")
         val role = optString(args, "role")
         if (text == null && id == null && role == null) return null

@@ -15,7 +15,7 @@ object PhoneActionSchema {
     private fun JsonObjectBuilder.addStepProperties() {
         put("action", buildJsonObject {
             put("type", "string")
-            put("description", "Action name: open_app, open_link, tap, long_press, double_tap, tap_at, type, scroll, scroll_to, swipe, drag, press, show_user, wait, wait_for")
+            put("description", "Action name: open_app, open_link, tap, long_press, double_tap, tap_at, type, scroll, scroll_to, swipe, drag, press, show_user, wait, wait_for. For type, also set text.")
         })
         put("app", buildJsonObject {
             put("type", "string")
@@ -31,7 +31,7 @@ object PhoneActionSchema {
         })
         put("text", buildJsonObject {
             put("type", "string")
-            put("description", "Text to type for action=\"type\", or visible text selector for tap/scroll_to/wait_for")
+            put("description", "Required for action=\"type\": the characters to type (also give element, or tap the input field first). For tap/scroll_to/wait_for: visible text to find.")
         })
         put("id", buildJsonObject {
             put("type", "string")

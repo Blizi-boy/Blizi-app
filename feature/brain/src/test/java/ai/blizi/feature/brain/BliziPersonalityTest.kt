@@ -48,6 +48,9 @@ class BliziPersonalityTest {
         assertTrue(prompt.contains("before tapping or typing with phone_action"))
         assertTrue(prompt.contains("Accessibility is disconnected"))
         assertTrue(prompt.contains("tell the user honestly"))
+        assertTrue(prompt.contains("never switch to a different app"))
+        assertTrue(prompt.contains("\"action\":\"type\""))
+        assertTrue(prompt.contains("screen confirms it"))
     }
 
     @Test
