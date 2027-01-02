@@ -154,7 +154,7 @@ class SettingsRepository(
         const val MAX_ADDRESS_LENGTH = 32
         const val PREFS_NAME = "blizi_settings"
         private const val KEY_ADDRESS = "address_name"
-        private const val KEY_TOOLS = "tool_permissions"
+        private const val KEY_TOOLS = "tool_permissions_v2"
     }
 }
 

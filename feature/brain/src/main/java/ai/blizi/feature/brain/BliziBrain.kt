@@ -121,8 +121,9 @@ class BliziBrain(
         // so it can return a normal text reply instead of failing on unsupported tools fields.
         log.logBrainWarn("Primary model failed, trying fallback model: $fallbackModel (no tools)")
 
+        val fallbackSystemPrompt = BliziPersonality.systemPrompt(addressName, now, emptyList())
         return when (val fallback = runModelWithTools(
-            key, systemPrompt, turns, emptyList(), fallbackModel, maxToolRounds,
+            key, fallbackSystemPrompt, turns, emptyList(), fallbackModel, maxToolRounds,
             toolSettings, onApprove, onToolExecution, log,
         )) {
             is NvidiaChatOutcome.Success -> ChatResult.Reply(
@@ -165,9 +166,13 @@ class BliziBrain(
 
         while (true) {
             when (outcome) {
-                is NvidiaChatOutcome.Success -> return outcome
+                is NvidiaChatOutcome.Success -> {
+                    log.logBrainInfo("Model $model returned text reply (round=$round, chars=${outcome.text.length}, no tool calls)")
+                    return outcome
+                }
                 is NvidiaChatOutcome.Failure -> return outcome
                 is NvidiaChatOutcome.ToolCalls -> {
+                    log.logBrainInfo("Model $model requested ${outcome.calls.size} tool call(s) on round=$round: ${outcome.calls.joinToString { it.name }}")
                     // Execute each tool call
                     val executed = outcome.calls.map { call ->
                         executeToolCall(call, toolSettings, onApprove, onToolExecution, log)

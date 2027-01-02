@@ -55,7 +55,7 @@ class PhoneExecutor(
             observed = snapshot?.describe(),
             hint = null,
             observe = request.observe,
-            sparseScreen = snapshot?.isSparse == false,
+            sparseScreen = snapshot?.isSparse == true,
             notice = null,
         )
     }
@@ -75,13 +75,48 @@ class PhoneExecutor(
     private suspend fun perform(host: PhoneHost, action: PhoneAction, say: String?): ActionResult {
         return when (action) {
             is PhoneActionTap -> tap(host, action.target, say)
+            is PhoneActionLongPress -> longPress(host, action.target, say)
+            is PhoneActionDoubleTap -> doubleTap(host, action.target, say)
             is PhoneActionTapAt -> tapPoint(host, action.x, action.y, say)
             is PhoneActionType -> type(host, action, say)
             is PhoneActionScroll -> scroll(host, action.direction, say)
+            is PhoneActionSwipe -> swipe(host, action.spec)
             is PhoneActionPress -> press(host, action.key, say)
             is PhoneActionOpenApp -> openApp(host, action.name, say)
+            is PhoneActionOpenLink -> openLink(host, action.url)
             is PhoneActionWait -> pause(action.millis, say)
             else -> ActionResult.Failed("Action not implemented: ${action.title}")
+        }
+    }
+
+    private suspend fun longPress(host: PhoneHost, target: Target?, say: String?): ActionResult {
+        val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
+        if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
+        val ok = host.longPress(located.box.centerX, located.box.centerY)
+        return if (ok) ActionResult.Done("Long-pressed [${located.element.number}]") else ActionResult.Failed("Long press cancelled")
+    }
+
+    private suspend fun doubleTap(host: PhoneHost, target: Target?, say: String?): ActionResult {
+        val located = locate(host, target) ?: return ActionResult.Failed("No target specified")
+        if (located !is Located.Ready) return ActionResult.Failed((located as Located.Problem).message)
+        val ok = host.doubleTap(located.box.centerX, located.box.centerY)
+        return if (ok) ActionResult.Done("Double-tapped [${located.element.number}]") else ActionResult.Failed("Double tap cancelled")
+    }
+
+    private suspend fun swipe(host: PhoneHost, spec: SwipeSpec): ActionResult {
+        val ok = host.swipe(ScreenPoint(spec.fromX, spec.fromY), ScreenPoint(spec.toX, spec.toY), spec.durationMs)
+        return if (ok) ActionResult.Done("Swiped") else ActionResult.Failed("Swipe cancelled")
+    }
+
+    private suspend fun openLink(host: PhoneHost, url: String): ActionResult {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            host.start(intent)
+            delay(1500)
+            ActionResult.Done("Opened link $url")
+        } catch (e: Exception) {
+            val reason = e.message?.trim()?.take(200)?.takeIf { it.isNotEmpty() } ?: e.javaClass.simpleName
+            ActionResult.Failed("Could not open link: $reason")
         }
     }
 
@@ -123,6 +158,18 @@ class PhoneExecutor(
         val editable = field?.node ?: reader.frontRoot(host)?.inputFocus()
         if (editable == null) return ActionResult.Failed("No input field is focused")
         if (!editable.isEditable) return ActionResult.Failed("Not a text field")
+        // Focus the field first, then set its text via Accessibility ACTION_SET_TEXT.
+        editable.perform(AccessibilityNodeInfo.ACTION_FOCUS, null)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.text)
+        }
+        val setOk = editable.perform(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
+        if (!setOk) {
+            return ActionResult.Failed("Could not type text into that field")
+        }
+        if (action.submit && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            editable.perform(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id, null)
+        }
         return ActionResult.Done("Typed: ${action.text.take(60)}")
     }
 

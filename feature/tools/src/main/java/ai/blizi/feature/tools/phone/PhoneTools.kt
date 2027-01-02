@@ -186,8 +186,10 @@ class PhoneActionTool(
 ) : ContextualTool {
     override val spec: ToolSpec = ToolSpec(
         name = NAME,
-        description = "Performs actions on the phone, then reports what changed on the screen. " +
-            "Actions: tap, long_press, double_tap, tap_at, type, scroll, scroll_to, swipe, drag, press, open_app, open_link, show_user, wait, wait_for.",
+        description = "Controls the user's Android phone and reports what changed. " +
+            "To open any installed app call phone_action with {\"action\":\"open_app\",\"app\":\"WhatsApp\"}. " +
+            "To tap or type after phone_screen, pass {\"action\":\"tap\",\"element\":3} or {\"action\":\"type\",\"element\":5,\"text\":\"hello\",\"submit\":true}. " +
+            "Actions: open_app, open_link, tap, long_press, double_tap, tap_at, type, scroll, swipe, press, wait.",
         parameters = PhoneActionSchema.parameters(),
     )
 

@@ -33,7 +33,10 @@ object BliziPersonality {
         val screenTools = listOf(PHONE_SCREEN_TOOL, PHONE_SCREENSHOT_TOOL).filter { it in toolNames }
         val phoneGuidance = when {
             PHONE_ACTION_TOOL in toolNames && screenTools.isNotEmpty() -> {
-                "For phone tasks, inspect the screen with ${screenTools.joinToString(" or ")} before tapping or typing with " +
+                "You CAN control this Android phone and open installed apps right now. " +
+                    "To open an app (such as WhatsApp, Instagram, YouTube, or Settings), call phone_action immediately with " +
+                    "{\"action\":\"open_app\",\"app\":\"<App Name>\"} — do NOT refuse or tell the user to open it themselves. " +
+                    "For phone tasks, inspect the screen with ${screenTools.joinToString(" or ")} before tapping or typing with " +
                     "phone_action. If a phone tool reports that Accessibility is disconnected, tell the user honestly " +
                     "that the action was not completed and ask them to enable Blizi's Accessibility service in Android Settings."
             }
